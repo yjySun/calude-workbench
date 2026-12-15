@@ -50,6 +50,9 @@ const api: ElectronApi = {
   listFiles: (workspaceId: string) => ipcRenderer.invoke('files:list', workspaceId),
   readFile: (workspaceId: string, filePath: string) =>
     ipcRenderer.invoke('files:read', { workspaceId, path: filePath }),
+  startSpeech: () => ipcRenderer.invoke('speech:start'),
+  stopSpeech: () => ipcRenderer.invoke('speech:stop'),
+  onSpeechEvent: (cb) => subscribe('speech:event', cb),
   onSessionState: (cb) => subscribe('session:state', cb),
   onSessionMessages: (cb) => subscribe('session:messages', cb),
   onSessionDeleted: (cb) => subscribe('session:deleted', cb),

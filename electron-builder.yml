@@ -6,6 +6,9 @@ asar: true
 files:
   - out/**
   - package.json
+extraResources:
+  - from: resources/bin/SpeechHelper.app
+    to: bin/SpeechHelper.app
 mac:
   target:
     - target: dmg
@@ -15,5 +18,8 @@ mac:
   identity: null
   hardenedRuntime: false
   gatekeeperAssess: false
+  extendInfo:
+    NSMicrophoneUsageDescription: 用于录制语音输入
+    NSSpeechRecognitionUsageDescription: 用于将语音输入转换为文字
 dmg:
   artifactName: Claude-Workbench-${version}-${arch}.${ext}

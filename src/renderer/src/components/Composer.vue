@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { ArrowUp, ChevronDown, Folder, Square, X } from 'lucide-vue-next'
-import type { ImageAttachment, PermissionMode, SlashCommandInfo } from '@shared/types'
+import { ArrowUp, ChevronDown, Folder, LoaderCircle, Mic, Square, X } from 'lucide-vue-next'
+import type { ImageAttachment, PermissionMode, SlashCommandInfo, SpeechEvent } from '@shared/types'
 import {
   activeRunning,
   activeSession,
@@ -27,6 +27,9 @@ const permissionModes: Array<{ value: PermissionMode; label: string; description
   { value: 'bypassPermissions', label: '完全放行', description: '所有操作都不再询问，谨慎使用' }
 ]
 
+type SpeechState = 'idle' | 'starting' | 'recording' | 'stopping'
+
+const speechState = ref<SpeechState>('idle')
 const modeMenuOpen = ref(false)
 const modeMenuRef = ref<HTMLElement | null>(null)
 const modelMenuOpen = ref(false)
@@ -81,7 +84,10 @@ const text = computed<string>({
 })
 
 const canSend = computed(
-  () => (text.value.trim().length > 0 || attachments.value.length > 0) && !activeRunning.value
+  () =>
+    (text.value.trim().length > 0 || attachments.value.length > 0) &&
+    !activeRunning.value &&
+    speechState.value === 'idle'
 )
 
 const MAX_ATTACHMENTS = 8
@@ -158,6 +164,7 @@ function insertTextAtCaret(insert: string): void {
 }
 
 function onPaste(event: ClipboardEvent): void {
+  if (speechState.value !== 'idle') return
   const clipboardData = event.clipboardData
   if (!clipboardData) return
   const items = clipboardData.items
@@ -284,7 +291,9 @@ const showFiles = computed(
     fileTrigger.value !== null &&
     dismissedFileQuery.value !== fileTrigger.value.query
 )
-const menuOpen = computed(() => showSlash.value || showFiles.value)
+const menuOpen = computed(
+  () => speechState.value === 'idle' && (showSlash.value || showFiles.value)
+)
 
 const allSkills = computed<SlashCommandInfo[]>(() =>
   workspaceId.value ? state.skills[workspaceId.value] ?? [] : []
@@ -440,7 +449,7 @@ function moveActive(delta: number): void {
 
 async function submit(): Promise<void> {
   const id = state.activeSessionId
-  if (!id || activeRunning.value) return
+  if (!id || activeRunning.value || speechState.value !== 'idle') return
   const content = text.value.trim()
   const images = attachments.value.slice()
   if (!content && images.length === 0) return
@@ -455,6 +464,138 @@ async function submit(): Promise<void> {
   textareaRef.value?.focus()
 }
 
+let voiceToken = ''
+let voiceSessionId = ''
+let voicePrefix = ''
+let voiceSuffix = ''
+let voiceCancelled = false
+let voiceStopRequested = false
+let voiceHasText = false
+let unsubscribeSpeech: (() => void) | null = null
+
+function applyVoiceText(transcript: string): void {
+  if (speechState.value === 'idle' || sessionId.value !== voiceSessionId) return
+  voiceHasText = transcript.length > 0
+  const next = voicePrefix + transcript + voiceSuffix
+  text.value = next
+  mirrorText.value = next
+  void nextTick(resize)
+}
+
+function finishVoice(finalText: string): void {
+  if (voiceCancelled) {
+    speechState.value = 'idle'
+    return
+  }
+  const targetSession = voiceSessionId
+  const trimmed = finalText.trim()
+  if (targetSession && sessionId.value !== targetSession) {
+    // 已切走会话：把旧会话草稿还原为录音前内容
+    state.drafts[targetSession] = voicePrefix + voiceSuffix
+  } else if (targetSession) {
+    const next = voicePrefix + trimmed + voiceSuffix
+    text.value = next
+    mirrorText.value = next
+    const pos = voicePrefix.length + trimmed.length
+    void nextTick(() => {
+      const el = textareaRef.value
+      if (el) {
+        el.focus()
+        el.setSelectionRange(pos, pos)
+      }
+      caret.value = pos
+      resize()
+    })
+    if (!trimmed && !voiceHasText && !voiceStopRequested) {
+      showToast('没有识别到语音内容，请再试一次')
+    }
+  }
+  voiceHasText = trimmed.length > 0
+  speechState.value = 'idle'
+}
+
+function handleSpeechEvent(event: SpeechEvent): void {
+  if (!voiceToken || event.token !== voiceToken) return
+  switch (event.type) {
+    case 'ready':
+      if (!voiceCancelled && speechState.value === 'starting') {
+        speechState.value = 'recording'
+      }
+      break
+    case 'partial':
+      if (!voiceCancelled) applyVoiceText(event.text)
+      break
+    case 'final':
+      finishVoice(event.text)
+      break
+    case 'error':
+      if (speechState.value !== 'idle') speechState.value = 'idle'
+      if (!voiceCancelled) showToast(event.error || '语音识别失败')
+      break
+    case 'closed':
+      if (speechState.value !== 'idle') {
+        if (!voiceCancelled) showToast('语音识别已结束')
+        speechState.value = 'idle'
+      }
+      break
+  }
+}
+
+function cancelVoice(): void {
+  if (speechState.value === 'idle') return
+  voiceCancelled = true
+  if (voiceSessionId && voiceHasText) {
+    // 撤销已写入的临时识别结果
+    state.drafts[voiceSessionId] = voicePrefix + voiceSuffix
+  }
+  speechState.value = 'idle'
+  void window.api.stopSpeech()
+}
+
+async function startVoice(): Promise<void> {
+  const targetSession = sessionId.value
+  if (!targetSession || speechState.value !== 'idle') return
+  const el = textareaRef.value
+  const value = text.value
+  const start = el ? el.selectionStart ?? value.length : value.length
+  const end = el ? el.selectionEnd ?? start : value.length
+  voiceSessionId = targetSession
+  voicePrefix = value.slice(0, start)
+  voiceSuffix = value.slice(end)
+  voiceCancelled = false
+  voiceStopRequested = false
+  voiceHasText = false
+  voiceToken = ''
+  speechState.value = 'starting'
+  textareaRef.value?.focus()
+  const res = await window.api.startSpeech()
+  if (!res.ok || !res.token) {
+    speechState.value = 'idle'
+    showToast(res.error || '无法开始语音输入')
+    return
+  }
+  voiceToken = res.token
+  if (voiceCancelled) {
+    void window.api.stopSpeech()
+  }
+}
+
+function stopVoice(): void {
+  if (speechState.value === 'recording' || speechState.value === 'starting') {
+    voiceStopRequested = true
+    speechState.value = 'stopping'
+    void window.api.stopSpeech()
+  }
+}
+
+function toggleVoice(): void {
+  if (speechState.value === 'idle') {
+    void startVoice()
+  } else if (speechState.value === 'recording' || speechState.value === 'starting') {
+    stopVoice()
+  }
+}
+
 async function stop(): Promise<void> {
   await stopSession()
   textareaRef.value?.focus()
@@ -463,6 +604,14 @@ async function stop(): Promise<void> {
 function onKeydown(event: KeyboardEvent): void {
   // 中文输入法组词中不拦截按键
   if (event.isComposing || event.keyCode === 229) return
+
+  if (speechState.value !== 'idle') {
+    if (event.key === 'Escape') {
+      event.preventDefault()
+      cancelVoice()
+    }
+    return
+  }
 
   if (menuOpen.value) {
     if (event.key === 'ArrowDown') {
@@ -546,6 +695,7 @@ watch(
 )
 
 watch(sessionId, () => {
+  cancelVoice()
   attachments.value = []
   previewSrc.value = ''
   void nextTick(() => {
@@ -572,6 +722,7 @@ function onDocumentMouseDown(event: MouseEvent): void {
 
 onMounted(() => {
   document.addEventListener('mousedown', onDocumentMouseDown, true)
+  unsubscribeSpeech = window.api.onSpeechEvent(handleSpeechEvent)
   void loadModels()
   resize()
   textareaRef.value?.focus()
@@ -579,6 +730,9 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   document.removeEventListener('mousedown', onDocumentMouseDown, true)
+  unsubscribeSpeech?.()
+  unsubscribeSpeech = null
+  cancelVoice()
 })
 </script>
 
@@ -684,6 +838,7 @@ onBeforeUnmount(() => {
           rows="1"
           placeholder="输入消息，让 Claude 在工作区中执行任务…（/ 选择技能，@ 引用文件，可粘贴图片）"
           spellcheck="false"
+          :readonly="speechState !== 'idle'"
           @input="onInput"
           @paste="onPaste"
           @scroll="syncScroll"
@@ -772,6 +927,28 @@ onBeforeUnmount(() => {
           </div>
           <div class="composer-actions">
             <button
+              class="action-btn mic"
+              :class="{ recording: speechState === 'recording' }"
+              :disabled="speechState === 'stopping' || !state.activeSessionId"
+              :title="
+                speechState === 'recording'
+                  ? '结束录音'
+                  : speechState === 'starting'
+                    ? '正在启动语音识别…'
+                    : speechState === 'stopping'
+                      ? '正在完成转写…'
+                      : '语音输入（边说边转写）'
+              "
+              @click="toggleVoice"
+            >
+              <LoaderCircle
+                v-if="speechState === 'starting' || speechState === 'stopping'"
+                :size="16"
+                class="mic-spin"
+              />
+              <Mic v-else :size="16" />
+            </button>
+            <button
               v-if="activeRunning"
               class="action-btn stop"
               title="停止当前任务"
@@ -793,7 +970,14 @@ onBeforeUnmount(() => {
       </div>
     </div>
     <div class="composer-footer">
-      <span class="hint">Enter 发送 · Shift+Enter 换行 · / 技能 · @ 文件 · 可粘贴图片</span>
+      <span class="hint">
+        <template v-if="speechState === 'starting'">正在启动语音识别…</template>
+        <template v-else-if="speechState === 'recording'">
+          正在录音并实时转写，再次点击麦克风结束 · Esc 取消
+        </template>
+        <template v-else-if="speechState === 'stopping'">正在完成转写…</template>
+        <template v-else>Enter 发送 · Shift+Enter 换行 · / 技能 · @ 文件 · 可粘贴图片</template>
+      </span>
       <span v-if="activeWorkspace" class="cwd" :title="activeWorkspace.path">
         <Folder :size="12" />
         <span class="cwd-path">{{ activeWorkspace.path }}</span>
@@ -1305,6 +1489,48 @@ onBeforeUnmount(() => {
 
 .action-btn.stop:hover {
   background: var(--danger-soft-hover);
+}
+
+.action-btn.mic {
+  background: transparent;
+  color: var(--text-muted);
+}
+
+.action-btn.mic:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.action-btn.mic:disabled {
+  opacity: 0.65;
+  cursor: default;
+}
+
+.action-btn.mic.recording {
+  background: var(--danger-soft);
+  border: 1px solid var(--danger-border);
+  color: var(--danger);
+  animation: mic-pulse 1.2s ease-in-out infinite;
+}
+
+.mic-spin {
+  animation: mic-spin 0.9s linear infinite;
+}
+
+@keyframes mic-pulse {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 var(--danger-border);
+  }
+  50% {
+    box-shadow: 0 0 0 4px transparent;
+  }
+}
+
+@keyframes mic-spin {
+  to {
+    transform: rotate(360deg);
+  }
 }
 
 .composer-footer {

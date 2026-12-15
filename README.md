@@ -11,6 +11,7 @@
 - **侧边栏**：按项目（工作目录）分组的会话列表，支持会话搜索、相对时间显示、折叠项目、归档 / 取消归档会话、展开其余会话，以及运行中状态提示。
 - **权限确认**：Claude 请求使用 Write / Bash 等工具时弹出确认卡片，可选「允许一次 / 本次会话始终允许 / 拒绝」。
 - **会话控制**：支持选择模型（默认 / Opus / Sonnet / Haiku）、权限模式（标准 / 自动接受编辑 / 计划模式）、中途停止任务。
+- **语音输入**：输入框支持点击麦克风录音并流式转为文字（边说边实时显示，再点一次结束并确认最终文本；Esc 取消），基于 macOS 系统语音识别，免 API Key；首次使用需授权麦克风与语音识别权限。
 - **复用本机登录**：直接调用系统里的 `claude` CLI 及其配置、技能、MCP、登录态，无需在应用内再配 API Key。
 
 ## 环境要求
@@ -52,6 +53,8 @@ src/
   preload/         通过 contextBridge 暴露受控的 window.api
   renderer/        Vue 3 界面（Sidebar / ChatView / MessageItem / ToolCard / PermissionDialog / Composer）
   shared/          主进程与渲染进程共享的类型定义
+  native/          speech-helper：调用 macOS Speech 框架的 Swift 小工具（构建为 SpeechHelper.app）
+scripts/           构建脚本（build-speech-helper.sh 编译语音识别组件到 resources/bin）
 ```
 
 - 每个对话对应一个 `SessionRuntime`，首次发送消息时才启动 `claude` 子进程（通过 `pathToClaudeCodeExecutable` 指向本机 CLI），并使用流式输入模式保持多轮复用；应用重启后通过 `resume: claudeSessionId` 恢复上下文。

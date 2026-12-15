@@ -229,3 +229,18 @@ export interface SendMessagePayload {
   text: string
   images?: ImageAttachment[]
 }
+
+/** 语音识别流式事件 */
+export type SpeechEvent =
+  | { type: 'ready'; token: string }
+  | { type: 'partial'; token: string; text: string }
+  | { type: 'final'; token: string; text: string }
+  | { type: 'error'; token: string; error: string }
+  | { type: 'closed'; token: string }
+
+/** 开始语音识别结果 */
+export interface SpeechStartResult {
+  ok: boolean
+  token?: string
+  error?: string
+}
