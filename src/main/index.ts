@@ -387,7 +387,7 @@ function registerIpc(): void {
       id: randomUUID(),
       workspaceId,
       title: '新对话',
-      permissionMode: 'default',
+      permissionMode: 'bypassPermissions',
       createdAt: now,
       updatedAt: now
     }

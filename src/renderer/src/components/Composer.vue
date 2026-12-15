@@ -24,20 +24,30 @@ const models = [
   { value: 'haiku', label: 'Haiku' }
 ]
 
-const permissionModes: Array<{ value: PermissionMode; label: string }> = [
-  { value: 'default', label: '标准模式' },
-  { value: 'acceptEdits', label: '自动接受编辑' },
-  { value: 'plan', label: '计划模式' }
+const permissionModes: Array<{ value: PermissionMode; label: string; description: string }> = [
+  { value: 'default', label: '手动', description: '修改文件或执行大部分命令前都会询问' },
+  { value: 'acceptEdits', label: '自动接受编辑', description: '自动接受文件编辑与删除，执行命令前仍会询问' },
+  { value: 'plan', label: '计划模式', description: '只探索并给出方案，不修改文件' },
+  { value: 'bypassPermissions', label: '完全放行', description: '所有操作都不再询问，谨慎使用' }
 ]
+
+const modeMenuOpen = ref(false)
+const modeMenuRef = ref<HTMLElement | null>(null)
+
+const currentMode = computed(
+  () =>
+    permissionModes.find((m) => m.value === activeSession.value?.permissionMode) ??
+    permissionModes[permissionModes.length - 1]
+)
+
+function selectMode(mode: PermissionMode): void {
+  modeMenuOpen.value = false
+  if (activeSession.value?.permissionMode !== mode) void setPermissionMode(mode)
+}
 
 function onModelChange(event: Event): void {
   const value = (event.target as HTMLSelectElement).value
   void setModel(value)
-}
-
-function onPermissionModeChange(event: Event): void {
-  const value = (event.target as HTMLSelectElement).value as PermissionMode
-  void setPermissionMode(value)
 }
 
 const textareaRef = ref<HTMLTextAreaElement | null>(null)
@@ -428,9 +438,12 @@ watch(sessionId, () => {
 
 // 点击菜单和输入框之外的地方时关闭提示框
 function onDocumentMouseDown(event: MouseEvent): void {
-  if (!menuOpen.value) return
   const target = event.target as Node | null
   if (!target) return
+  if (modeMenuOpen.value && !modeMenuRef.value?.contains(target)) {
+    modeMenuOpen.value = false
+  }
+  if (!menuOpen.value) return
   if (menuRef.value?.contains(target)) return
   if (textareaRef.value?.contains(target)) return
   dismissMenu()
@@ -551,17 +564,42 @@ onBeforeUnmount(() => {
           </div>
         </div>
         <div class="toolbar-right">
-          <div class="select-wrap" title="工具调用权限模式">
-            <select
-              class="toolbar-select"
-              :value="activeSession?.permissionMode"
-              @change="onPermissionModeChange"
+          <div ref="modeMenuRef" class="mode-wrap" title="工具调用权限模式">
+            <button
+              type="button"
+              class="toolbar-select mode-trigger"
+              :class="{ danger: currentMode.value === 'bypassPermissions' }"
+              :aria-expanded="modeMenuOpen"
+              @click="modeMenuOpen = !modeMenuOpen"
             >
-              <option v-for="mode in permissionModes" :key="mode.value" :value="mode.value">
-                {{ mode.label }}
-              </option>
-            </select>
-            <ChevronDown :size="13" class="select-chevron" />
+              <span>{{ currentMode.label }}</span>
+              <ChevronDown :size="13" class="mode-chevron" :class="{ open: modeMenuOpen }" />
+            </button>
+            <Transition name="mode-pop">
+              <div
+                v-if="modeMenuOpen"
+                class="mode-menu"
+                role="listbox"
+                aria-label="工具调用权限模式"
+              >
+                <button
+                  v-for="mode in permissionModes"
+                  :key="mode.value"
+                  type="button"
+                  class="mode-item"
+                  :class="{
+                    active: mode.value === activeSession?.permissionMode,
+                    danger: mode.value === 'bypassPermissions'
+                  }"
+                  role="option"
+                  :aria-selected="mode.value === activeSession?.permissionMode"
+                  @click="selectMode(mode.value)"
+                >
+                  <span class="mode-item-label">{{ mode.label }}</span>
+                  <span class="mode-item-desc">{{ mode.description }}</span>
+                </button>
+              </div>
+            </Transition>
           </div>
           <div class="composer-actions">
             <button
@@ -888,6 +926,93 @@ onBeforeUnmount(() => {
   right: 7px;
   pointer-events: none;
   color: var(--text-muted);
+}
+
+.mode-wrap {
+  position: relative;
+  display: inline-flex;
+  min-width: 0;
+}
+
+.mode-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 8px;
+}
+
+.mode-trigger.danger {
+  color: var(--danger);
+}
+
+.mode-chevron {
+  color: var(--text-muted);
+  transition: transform 0.12s ease;
+}
+
+.mode-chevron.open {
+  transform: rotate(180deg);
+}
+
+.mode-menu {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 8px);
+  width: 280px;
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 5px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  box-shadow: var(--shadow-pop);
+}
+
+.mode-item {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  width: 100%;
+  padding: 7px 9px;
+  border-radius: 8px;
+  text-align: left;
+  color: var(--text);
+  transition: background 0.1s ease;
+}
+
+.mode-item:hover,
+.mode-item.active {
+  background: var(--accent-soft);
+}
+
+.mode-item-label {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.mode-item.danger .mode-item-label {
+  color: var(--danger);
+}
+
+.mode-item-desc {
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--text-muted);
+}
+
+.mode-pop-enter-active,
+.mode-pop-leave-active {
+  transition: opacity 0.12s ease, transform 0.12s ease;
+}
+
+.mode-pop-enter-from,
+.mode-pop-leave-to {
+  opacity: 0;
+  transform: translateY(4px);
 }
 
 .composer-actions {

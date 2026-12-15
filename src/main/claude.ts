@@ -325,6 +325,7 @@ export class SessionRuntime {
         pathToClaudeCodeExecutable: this.claudePath,
         resume: this.meta.claudeSessionId,
         permissionMode: this.meta.permissionMode,
+        allowDangerouslySkipPermissions: true,
         model: this.meta.model || undefined,
         includePartialMessages: true,
         settingSources: ['user', 'project', 'local'],
