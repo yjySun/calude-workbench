@@ -112,13 +112,13 @@ const inputPretty = computed<string>(() => {
 .tool-card {
   border: 1px solid var(--border);
   border-radius: 10px;
-  background: rgba(255, 255, 255, 0.025);
+  background: var(--bg-subtle);
   margin: 6px 0;
   overflow: hidden;
 }
 
 .tool-card.running {
-  border-color: rgba(217, 119, 87, 0.3);
+  border-color: var(--accent-border);
 }
 
 .tool-header {
@@ -212,7 +212,7 @@ const inputPretty = computed<string>(() => {
 .tool-pre {
   margin: 0;
   padding: 9px 11px;
-  background: #151514;
+  background: var(--pre-bg);
   border: 1px solid var(--border);
   border-radius: 8px;
   font-family: var(--font-mono);
@@ -226,8 +226,8 @@ const inputPretty = computed<string>(() => {
 }
 
 .tool-pre.result.error {
-  border-color: rgba(231, 115, 115, 0.3);
-  color: #eab0b0;
+  border-color: var(--danger-border);
+  color: var(--danger-text);
 }
 
 .tool-running {

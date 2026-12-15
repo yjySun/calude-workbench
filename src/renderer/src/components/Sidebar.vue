@@ -1,28 +1,59 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import {
+  Archive,
+  ArchiveRestore,
   ChevronDown,
   ChevronRight,
   Folder,
   FolderOpen,
-  Loader2,
-  MessageSquare,
   Plus,
+  Search,
+  Sparkles,
   Trash2,
   X
 } from 'lucide-vue-next'
+import type { SessionState, Workspace } from '@shared/types'
 import {
   addWorkspace,
+  archivedSessions,
   createSession,
   deleteSession,
   removeWorkspace,
   selectSession,
   sessionsOfWorkspace,
+  setSessionArchived,
   state
 } from '../store'
-import type { Workspace } from '@shared/types'
+import ThemeToggle from './ThemeToggle.vue'
 
-const workspaceList = computed(() => state.workspaces)
+const MAX_VISIBLE = 5
+
+const now = ref(Date.now())
+let clock: ReturnType<typeof setInterval> | null = null
+onMounted(() => {
+  clock = setInterval(() => {
+    now.value = Date.now()
+  }, 30_000)
+})
+onBeforeUnmount(() => {
+  if (clock) clearInterval(clock)
+})
+
+const query = computed(() => state.searchQuery.trim().toLowerCase())
+
+function matchesQuery(session: SessionState): boolean {
+  if (!query.value) return true
+  return session.title.toLowerCase().includes(query.value)
+}
+
+const visibleWorkspaces = computed<Workspace[]>(() => {
+  if (!query.value) return state.workspaces
+  return state.workspaces.filter((ws) => sessionsOfWorkspace(ws.id).some(matchesQuery))
+})
+
+const archivedList = computed(() => archivedSessions().filter(matchesQuery))
+const archivedCount = computed(() => archivedSessions().length)
 
 function isCollapsed(id: string): boolean {
   return state.collapsed[id] === true
@@ -30,6 +61,57 @@ function isCollapsed(id: string): boolean {
 
 function toggleCollapse(id: string): void {
   state.collapsed[id] = !isCollapsed(id)
+}
+
+function isExpanded(id: string): boolean {
+  return state.expandedWorkspaces[id] === true
+}
+
+function visibleSessionsOf(ws: Workspace): SessionState[] {
+  return sessionsOfWorkspace(ws.id).filter(matchesQuery)
+}
+
+function shownSessions(ws: Workspace): SessionState[] {
+  const list = visibleSessionsOf(ws)
+  if (query.value || isExpanded(ws.id)) return list
+  return list.slice(0, MAX_VISIBLE)
+}
+
+function moreCount(ws: Workspace): number {
+  if (query.value || isExpanded(ws.id)) return 0
+  return Math.max(0, visibleSessionsOf(ws).length - MAX_VISIBLE)
+}
+
+function workspaceName(id: string): string {
+  return state.workspaces.find((w) => w.id === id)?.name ?? ''
+}
+
+function formatRelativeTime(ts: number, current: number): string {
+  const diff = current - ts
+  if (diff < 60_000) return '刚刚'
+  const minutes = Math.floor(diff / 60_000)
+  if (minutes < 60) return `${minutes} 分钟前`
+  const hours = Math.floor(minutes / 60)
+  if (hours < 24) return `${hours} 小时前`
+  const d = new Date(ts)
+  const today = new Date(current)
+  const startOfToday = new Date(today.getFullYear(), today.getMonth(), today.getDate()).getTime()
+  const startOfDay = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime()
+  const days = Math.round((startOfToday - startOfDay) / 86_400_000)
+  if (days <= 1) return '昨天'
+  if (days < 7) return `${days} 天前`
+  return `${d.getMonth() + 1}/${d.getDate()}`
+}
+
+async function onQuickNewSession(): Promise<void> {
+  let wsId: string | undefined
+  if (state.activeSessionId) wsId = state.sessions[state.activeSessionId]?.workspaceId
+  if (!wsId) wsId = state.workspaces[0]?.id
+  if (!wsId) {
+    const ws = await addWorkspace()
+    wsId = ws?.id
+  }
+  if (wsId) await onNewSession(wsId)
 }
 
 async function onAddWorkspace(): Promise<void> {
@@ -40,7 +122,6 @@ async function onNewSession(workspaceId: string): Promise<void> {
   try {
     await createSession(workspaceId)
   } catch (err) {
-    // createSession 由主进程保证工作区存在
     console.error(err)
   }
 }
@@ -57,81 +138,185 @@ async function onDeleteSession(sessionId: string, title: string): Promise<void> 
   await deleteSession(sessionId)
 }
 
-function shortPath(p: string): string {
-  return p.replace(/^\/Users\/[^/]+/, '~')
+async function onArchive(session: SessionState): Promise<void> {
+  await setSessionArchived(session.id, true)
+}
+
+function onSelectSession(sessionId: string): void {
+  state.searchQuery = ''
+  void selectSession(sessionId)
 }
 </script>
 
 <template>
   <aside class="sidebar">
-    <div class="titlebar-drag">
-      <div class="brand">
-        <span class="brand-mark">CW</span>
-        <span class="brand-name">Claude Workbench</span>
+    <div class="titlebar">
+      <ThemeToggle />
+    </div>
+
+    <button class="new-session-btn" @click="onQuickNewSession">
+      <Plus :size="20" :stroke-width="2.7" class="new-session-plus" />
+      <span class="new-session-text">新建会话</span>
+    </button>
+
+    <div class="search-area">
+      <div class="search-box">
+        <Search :size="14" :stroke-width="1.9" class="search-icon" />
+        <input
+          v-model="state.searchQuery"
+          class="search-input"
+          type="text"
+          placeholder="搜索会话"
+          spellcheck="false"
+          aria-label="搜索会话"
+        />
+        <button
+          v-if="state.searchQuery"
+          class="search-clear"
+          title="清空搜索"
+          @click="state.searchQuery = ''"
+        >
+          <X :size="12" />
+        </button>
       </div>
     </div>
 
-    <div class="section-label">工作区</div>
+    <div class="archive-block">
+      <button class="archive-row" @click="state.archivedOpen = !state.archivedOpen">
+        <Archive :size="14" :stroke-width="1.8" class="archive-icon" />
+        <span class="archive-label">已归档</span>
+        <span class="archive-count">{{ archivedCount }}</span>
+        <ChevronDown v-if="state.archivedOpen" :size="12" class="archive-chev" />
+        <ChevronRight v-else :size="12" class="archive-chev" />
+      </button>
 
-    <div class="workspace-scroll">
-      <div v-if="workspaceList.length === 0" class="empty-hint">
-        还没有工作区。<br />添加一个本地文件夹，开始使用 Claude CLI。
-      </div>
-
-      <div v-for="ws in workspaceList" :key="ws.id" class="workspace">
-        <div class="workspace-header" :title="ws.path">
-          <button class="chevron-btn" @click="toggleCollapse(ws.id)">
-            <ChevronDown v-if="!isCollapsed(ws.id)" :size="14" />
-            <ChevronRight v-else :size="14" />
-          </button>
-          <FolderOpen v-if="!isCollapsed(ws.id)" :size="15" class="folder-icon" />
-          <Folder v-else :size="15" class="folder-icon" />
-          <div class="workspace-info">
-            <div class="workspace-name">{{ ws.name }}</div>
-            <div class="workspace-path">{{ shortPath(ws.path) }}</div>
-          </div>
-          <div class="workspace-actions">
-            <button class="icon-btn" title="新建对话" @click="onNewSession(ws.id)">
-              <Plus :size="15" />
-            </button>
-            <button class="icon-btn danger" title="移除工作区" @click="onRemoveWorkspace(ws)">
-              <Trash2 :size="14" />
-            </button>
-          </div>
-        </div>
-
-        <div v-if="!isCollapsed(ws.id)" class="session-list">
-          <div v-if="sessionsOfWorkspace(ws.id).length === 0" class="session-empty">
-            暂无对话，点击右上角 + 新建
-          </div>
-          <div
-            v-for="session in sessionsOfWorkspace(ws.id)"
-            :key="session.id"
-            class="session-item"
-            :class="{ active: state.activeSessionId === session.id }"
-            @click="selectSession(session.id)"
-          >
-            <Loader2 v-if="session.running" :size="13" class="spin session-icon" />
-            <MessageSquare v-else :size="13" class="session-icon" />
-            <span class="session-title">{{ session.title }}</span>
+      <div v-if="state.archivedOpen" class="archived-list">
+        <div v-if="archivedList.length === 0" class="session-empty">暂无已归档会话</div>
+        <div
+          v-for="session in archivedList"
+          :key="session.id"
+          class="session-item"
+          :class="{ active: state.activeSessionId === session.id }"
+          :title="`${workspaceName(session.workspaceId)} / ${session.title}`"
+          @click="onSelectSession(session.id)"
+        >
+          <span class="session-title">{{ session.title }}</span>
+          <span class="session-time">{{ formatRelativeTime(session.updatedAt, now) }}</span>
+          <div class="session-actions">
             <button
-              class="icon-btn session-delete"
+              class="icon-btn"
+              title="取消归档"
+              @click.stop="setSessionArchived(session.id, false)"
+            >
+              <ArchiveRestore :size="11" />
+            </button>
+            <button
+              class="icon-btn danger"
               title="删除对话"
               @click.stop="onDeleteSession(session.id, session.title)"
             >
-              <X :size="13" />
+              <X :size="11" />
             </button>
           </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="section-row">
+      <span class="section-label">项目</span>
+      <button class="icon-btn add-ws" title="添加工作区" @click="onAddWorkspace">
+        <Plus :size="13" />
+      </button>
+    </div>
+
+    <div class="ws-scroll">
+      <div v-if="state.workspaces.length === 0 && !query" class="empty-hint">
+        <p>还没有工作区。<br />添加一个本地文件夹，开始使用 Claude。</p>
+        <button class="empty-add-btn" @click="onAddWorkspace">
+          <Plus :size="14" />
+          <span>添加工作区</span>
+        </button>
+      </div>
+
+      <div v-else-if="visibleWorkspaces.length === 0 && archivedList.length === 0" class="empty-hint">
+        <p>没有找到匹配的会话。</p>
+      </div>
+
+      <div v-for="ws in visibleWorkspaces" :key="ws.id" class="workspace">
+        <div class="ws-header" :title="ws.path">
+          <button class="chev" @click="toggleCollapse(ws.id)">
+            <ChevronDown v-if="!isCollapsed(ws.id)" :size="13" />
+            <ChevronRight v-else :size="13" />
+          </button>
+          <FolderOpen v-if="!isCollapsed(ws.id)" :size="14" :stroke-width="1.8" class="folder-icon" />
+          <Folder v-else :size="14" :stroke-width="1.8" class="folder-icon" />
+          <div class="ws-name">{{ ws.name }}</div>
+          <div class="ws-actions">
+            <button class="icon-btn" title="新建对话" @click.stop="onNewSession(ws.id)">
+              <Plus :size="12" />
+            </button>
+            <button class="icon-btn danger" title="移除工作区" @click.stop="onRemoveWorkspace(ws)">
+              <Trash2 :size="11" />
+            </button>
+          </div>
+          <span class="ws-count">{{ visibleSessionsOf(ws).length }}</span>
+        </div>
+
+        <div v-if="!isCollapsed(ws.id) || query" class="session-list">
+          <div v-if="visibleSessionsOf(ws).length === 0" class="session-empty">
+            {{ query ? '没有匹配的会话' : '暂无对话，点击 + 新建' }}
+          </div>
+          <div
+            v-for="session in shownSessions(ws)"
+            :key="session.id"
+            class="session-item"
+            :class="{ active: state.activeSessionId === session.id }"
+            @click="onSelectSession(session.id)"
+          >
+            <span class="session-title">{{ session.title }}</span>
+            <span v-if="session.running" class="running-pill" title="运行中">
+              <Sparkles :size="9" />
+              <span class="running-dots"><i></i><i></i><i></i></span>
+            </span>
+            <span class="session-time">{{ formatRelativeTime(session.updatedAt, now) }}</span>
+            <div class="session-actions">
+              <button class="icon-btn" title="归档" @click.stop="onArchive(session)">
+                <Archive :size="11" />
+              </button>
+              <button
+                class="icon-btn danger"
+                title="删除对话"
+                @click.stop="onDeleteSession(session.id, session.title)"
+              >
+                <X :size="11" />
+              </button>
+            </div>
+          </div>
+
+          <button
+            v-if="moreCount(ws) > 0"
+            class="show-more"
+            @click="state.expandedWorkspaces[ws.id] = true"
+          >
+            显示其余 {{ moreCount(ws) }} 个
+          </button>
+          <button
+            v-else-if="!query && isExpanded(ws.id) && sessionsOfWorkspace(ws.id).length > MAX_VISIBLE"
+            class="show-more"
+            @click="state.expandedWorkspaces[ws.id] = false"
+          >
+            收起
+          </button>
         </div>
       </div>
     </div>
 
     <div class="sidebar-footer">
-      <button class="add-workspace-btn" @click="onAddWorkspace">
-        <Plus :size="15" />
-        <span>添加工作区</span>
-      </button>
-      <div class="cli-status" :class="{ missing: !state.claudePath }" :title="state.claudePath ?? '未找到 claude CLI'">
+      <div
+        class="cli-status"
+        :class="{ missing: !state.claudePath }"
+        :title="state.claudePath ?? '未找到 claude CLI'"
+      >
         <span class="status-dot"></span>
         <span v-if="state.claudePath">Claude CLI 就绪</span>
         <span v-else>未找到 claude CLI</span>
@@ -142,165 +327,323 @@ function shortPath(p: string): string {
 
 <style scoped>
 .sidebar {
-  width: 276px;
+  width: 272px;
   flex-shrink: 0;
   display: flex;
   flex-direction: column;
-  background: var(--bg-sidebar);
+  background: var(--bg);
   border-right: 1px solid var(--border);
   min-height: 0;
+  position: relative;
+  z-index: 5;
 }
 
-.titlebar-drag {
-  height: 48px;
+.titlebar {
+  height: 36px;
   flex-shrink: 0;
   display: flex;
   align-items: center;
-  padding: 0 14px 0 82px;
+  justify-content: flex-end;
+  padding: 0 7px;
   -webkit-app-region: drag;
   user-select: none;
 }
 
-.brand {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
+.titlebar :deep(.theme-toggle) {
+  -webkit-app-region: no-drag;
 }
 
-.brand-mark {
-  width: 22px;
-  height: 22px;
-  border-radius: 6px;
-  background: linear-gradient(135deg, #d97757, #b85c3f);
-  color: #fff7f2;
-  font-size: 10px;
-  font-weight: 700;
-  display: inline-flex;
+/* 新建会话 */
+.new-session-btn {
+  display: flex;
   align-items: center;
-  justify-content: center;
-  letter-spacing: 0.02em;
+  gap: 6px;
+  padding: 0 10px 2px 10px;
+  margin: 0;
+  height: 33px;
+  flex-shrink: 0;
+  color: var(--brand-ink);
+  text-align: left;
+  border-radius: 10px;
+}
+
+.new-session-plus {
+  color: var(--accent);
+  flex-shrink: 0;
+  transition: transform 0.15s ease, color 0.15s ease;
+}
+
+.new-session-text {
+  font-size: 13.5px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  color: var(--brand-ink);
+}
+
+.new-session-btn:hover .new-session-plus {
+  color: var(--accent-hover);
+  transform: rotate(90deg);
+}
+
+/* 搜索 */
+.search-area {
+  position: relative;
+  height: 28px;
+  margin: 0 0 1px;
+  padding: 0 10px 0 13px;
+  display: flex;
+  align-items: center;
   flex-shrink: 0;
 }
 
-.brand-name {
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--text-secondary);
+.search-box {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1;
+  min-width: 0;
+  height: 25px;
+}
+
+.search-icon {
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.search-input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+  font-size: 12px;
+  color: var(--text);
+  padding: 0;
+}
+
+.search-input::placeholder {
+  color: var(--text-muted);
+  opacity: 0.85;
+}
+
+.search-clear {
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.search-clear:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+/* 已归档 */
+.archive-block {
+  flex-shrink: 0;
+  padding-bottom: 0;
+}
+
+.archive-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: calc(100% - 12px);
+  height: 28px;
+  margin: 0 6px;
+  padding: 0 5px 0 6px;
+  border-radius: 7px;
+  text-align: left;
+  transition: background 0.12s;
+}
+
+.archive-row:hover {
+  background: var(--bg-hover);
+}
+
+.archive-icon {
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.archive-label {
+  flex: 1;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-.section-label {
-  padding: 6px 16px 8px;
+.archive-count {
   font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.08em;
+  color: var(--text-faint);
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+
+.archive-chev {
+  color: var(--text-faint);
+  flex-shrink: 0;
+}
+
+.archived-list {
+  padding-bottom: 1px;
+}
+
+/* 项目 */
+.section-row {
+  display: flex;
+  align-items: center;
+  padding: 10px 6px 2px 13px;
+  flex-shrink: 0;
+}
+
+.section-label {
+  flex: 1;
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.04em;
   color: var(--text-muted);
-  text-transform: uppercase;
   user-select: none;
 }
 
-.workspace-scroll {
+.add-ws {
+  width: 20px;
+  height: 20px;
+}
+
+.ws-scroll {
   flex: 1;
   overflow-y: auto;
-  padding: 0 8px 12px;
+  padding: 0 0 6px;
   min-height: 0;
 }
 
 .empty-hint {
-  padding: 14px 10px;
-  font-size: 12.5px;
-  line-height: 1.7;
+  padding: 8px 13px;
+  font-size: 11.5px;
+  line-height: 1.6;
   color: var(--text-muted);
+}
+
+.empty-hint p {
+  margin: 0 0 10px;
+}
+
+.empty-add-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 7px;
+  border: 1px dashed var(--border-strong);
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  transition: background 0.12s, color 0.12s, border-color 0.12s;
+}
+
+.empty-add-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+  border-color: var(--border-hover);
 }
 
 .workspace {
-  margin-bottom: 4px;
+  margin-bottom: 5px;
 }
 
-.workspace-header {
+.ws-header {
   display: flex;
   align-items: center;
   gap: 4px;
-  padding: 6px 6px 6px 4px;
-  border-radius: 8px;
-  position: relative;
+  height: 26px;
+  margin: 0 6px;
+  padding: 0 4px;
+  border-radius: 7px;
+  transition: background 0.12s;
 }
 
-.workspace-header:hover {
+.ws-header:hover {
   background: var(--bg-hover);
 }
 
-.chevron-btn {
-  width: 20px;
-  height: 24px;
+.chev {
+  width: 16px;
+  height: 20px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  color: var(--text-muted);
+  color: var(--text-faint);
   flex-shrink: 0;
   border-radius: 5px;
 }
 
-.chevron-btn:hover {
+.chev:hover {
   color: var(--text);
 }
 
 .folder-icon {
-  color: #c8a27e;
+  color: var(--folder);
   flex-shrink: 0;
 }
 
-.workspace-info {
+.ws-name {
   flex: 1;
   min-width: 0;
-  margin-left: 4px;
-}
-
-.workspace-name {
-  font-size: 13px;
+  margin-left: 1px;
+  font-size: 12.5px;
   font-weight: 600;
   color: var(--text);
+  letter-spacing: -0.005em;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-.workspace-path {
+.ws-count {
   font-size: 11px;
-  color: var(--text-muted);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  margin-top: 1px;
-}
-
-.workspace-actions {
-  display: none;
-  align-items: center;
-  gap: 2px;
+  color: var(--text-faint);
+  font-variant-numeric: tabular-nums;
+  padding-right: 2px;
   flex-shrink: 0;
 }
 
-.workspace-header:hover .workspace-actions {
-  display: flex;
+.ws-actions {
+  display: none;
+  align-items: center;
+  gap: 1px;
+  flex-shrink: 0;
+}
+
+.ws-header:hover .ws-actions {
+  display: inline-flex;
+}
+
+.ws-header:hover .ws-count {
+  display: none;
 }
 
 .icon-btn {
-  width: 24px;
-  height: 24px;
-  border-radius: 6px;
+  width: 20px;
+  height: 20px;
+  border-radius: 5px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   color: var(--text-muted);
   transition: background 0.12s, color 0.12s;
+  flex-shrink: 0;
 }
 
 .icon-btn:hover {
-  background: rgba(255, 255, 255, 0.09);
+  background: var(--bg-hover);
   color: var(--text);
 }
 
@@ -308,31 +651,31 @@ function shortPath(p: string): string {
   color: var(--danger);
 }
 
+/* 会话列表 */
 .session-list {
-  margin: 2px 0 6px 22px;
-  padding-left: 8px;
-  border-left: 1px solid var(--border);
   display: flex;
   flex-direction: column;
-  gap: 1px;
 }
 
 .session-empty {
-  font-size: 11.5px;
+  font-size: 11px;
   color: var(--text-muted);
-  padding: 5px 8px;
+  padding: 2px 6px 3px 30px;
 }
 
 .session-item {
   display: flex;
   align-items: center;
-  gap: 7px;
-  padding: 6px 6px 6px 8px;
-  border-radius: 7px;
+  gap: 5px;
+  height: 26px;
+  margin: 0 6px 0 22px;
+  padding: 0 5px 0 8px;
+  border-radius: 6px;
   cursor: pointer;
   color: var(--text-secondary);
-  font-size: 12.5px;
+  font-size: 12px;
   min-width: 0;
+  transition: background 0.1s;
 }
 
 .session-item:hover {
@@ -341,13 +684,9 @@ function shortPath(p: string): string {
 }
 
 .session-item.active {
-  background: var(--accent-soft);
-  color: #f1c6b7;
-}
-
-.session-icon {
-  flex-shrink: 0;
-  opacity: 0.8;
+  background: var(--bg-active);
+  color: var(--text);
+  font-weight: 500;
 }
 
 .session-title {
@@ -358,63 +697,103 @@ function shortPath(p: string): string {
   text-overflow: ellipsis;
 }
 
-.session-delete {
-  width: 20px;
-  height: 20px;
-  opacity: 0;
+.session-time {
+  flex-shrink: 0;
+  font-size: 10.5px;
+  font-weight: 400;
+  color: var(--text-faint);
+  white-space: nowrap;
+  letter-spacing: 0.01em;
+}
+
+.session-item:hover .session-time {
+  display: none;
+}
+
+.session-actions {
+  display: none;
+  align-items: center;
+  gap: 1px;
   flex-shrink: 0;
 }
 
-.session-item:hover .session-delete {
-  opacity: 1;
+.session-item:hover .session-actions {
+  display: inline-flex;
 }
 
-.spin {
-  animation: spin 1s linear infinite;
+.running-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--pill-bg);
+  border: 1px solid var(--pill-border);
+  color: var(--text-secondary);
+  flex-shrink: 0;
 }
 
-@keyframes spin {
-  to {
-    transform: rotate(360deg);
+.running-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.running-dots i {
+  width: 2.5px;
+  height: 2.5px;
+  border-radius: 50%;
+  background: var(--text-muted);
+  animation: dot-pulse 1.2s infinite ease-in-out;
+}
+
+.running-dots i:nth-child(2) {
+  animation-delay: 0.15s;
+}
+
+.running-dots i:nth-child(3) {
+  animation-delay: 0.3s;
+}
+
+@keyframes dot-pulse {
+  0%,
+  60%,
+  100% {
+    opacity: 0.3;
+    transform: translateY(0);
+  }
+  30% {
+    opacity: 1;
+    transform: translateY(-2px);
   }
 }
 
+.show-more {
+  align-self: flex-start;
+  height: 24px;
+  padding: 0 6px 0 30px;
+  font-size: 12px;
+  color: var(--text-muted);
+  transition: color 0.12s;
+}
+
+.show-more:hover {
+  color: var(--text);
+}
+
+/* 底部状态 */
 .sidebar-footer {
   flex-shrink: 0;
-  padding: 10px 10px 12px;
-  border-top: 1px solid var(--border);
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.add-workspace-btn {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  height: 34px;
-  width: 100%;
-  border-radius: 8px;
-  border: 1px dashed var(--border-strong);
-  color: var(--text-secondary);
-  font-size: 12.5px;
-  transition: background 0.12s, color 0.12s, border-color 0.12s;
-}
-
-.add-workspace-btn:hover {
-  background: var(--bg-hover);
-  color: var(--text);
-  border-color: rgba(255, 255, 255, 0.25);
+  padding: 5px 13px 8px;
 }
 
 .cli-status {
   display: flex;
   align-items: center;
-  gap: 6px;
-  font-size: 11px;
-  color: var(--text-muted);
-  padding: 0 4px;
+  gap: 5px;
+  font-size: 10.5px;
+  color: var(--text-faint);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;

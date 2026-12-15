@@ -14,6 +14,8 @@ const api: ElectronApi = {
   removeWorkspace: (id: string) => ipcRenderer.invoke('workspace:remove', id),
   createSession: (workspaceId: string) => ipcRenderer.invoke('session:create', workspaceId),
   deleteSession: (id: string) => ipcRenderer.invoke('session:delete', id),
+  setSessionArchived: (id: string, archived: boolean) =>
+    ipcRenderer.invoke('session:setArchived', { sessionId: id, archived }),
   getSession: (id: string) => ipcRenderer.invoke('session:get', id),
   send: (sessionId: string, text: string) => ipcRenderer.invoke('chat:send', { sessionId, text }),
   stop: (sessionId: string) => ipcRenderer.invoke('chat:stop', sessionId),
@@ -28,6 +30,8 @@ const api: ElectronApi = {
   openExternal: (url: string) => ipcRenderer.invoke('shell:openExternal', { url }),
   revealPath: (target: string) => ipcRenderer.invoke('shell:revealPath', { path: target }),
   copyText: (text: string) => ipcRenderer.invoke('clipboard:write', { text }),
+  setTheme: (source: import('@shared/types').ThemeSource) =>
+    ipcRenderer.invoke('app:setTheme', source),
   onSessionState: (cb) => subscribe('session:state', cb),
   onSessionMessages: (cb) => subscribe('session:messages', cb),
   onSessionDeleted: (cb) => subscribe('session:deleted', cb),

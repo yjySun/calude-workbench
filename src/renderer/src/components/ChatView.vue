@@ -237,7 +237,7 @@ function useExample(text: string): void {
   padding: 0 18px 0 20px;
   border-bottom: 1px solid var(--border);
   -webkit-app-region: drag;
-  background: var(--bg);
+  background: var(--bg-content);
 }
 
 .header-title {
@@ -249,7 +249,7 @@ function useExample(text: string): void {
 }
 
 .header-folder {
-  color: #c8a27e;
+  color: var(--folder);
   flex-shrink: 0;
 }
 
@@ -316,11 +316,11 @@ function useExample(text: string): void {
 }
 
 .header-select:focus {
-  border-color: rgba(217, 119, 87, 0.55);
+  border-color: var(--accent-ring);
 }
 
 .header-select option {
-  background: #2a2927;
+  background: var(--bg-elevated);
   color: var(--text);
 }
 
@@ -387,15 +387,15 @@ function useExample(text: string): void {
 }
 
 .banner.warning {
-  background: rgba(217, 164, 65, 0.1);
-  border: 1px solid rgba(217, 164, 65, 0.3);
-  color: #e5c27c;
+  background: var(--warning-soft);
+  border: 1px solid var(--warning-border);
+  color: var(--warning-text);
 }
 
 .banner.error {
   background: var(--danger-soft);
-  border: 1px solid rgba(231, 115, 115, 0.3);
-  color: #efb3b3;
+  border: 1px solid var(--danger-border);
+  color: var(--danger-text);
 }
 
 .banner-text {
@@ -407,7 +407,7 @@ function useExample(text: string): void {
 
 .banner-text code {
   font-family: var(--font-mono);
-  background: rgba(255, 255, 255, 0.08);
+  background: var(--code-inline-bg);
   padding: 1px 4px;
   border-radius: 4px;
 }
@@ -426,7 +426,7 @@ function useExample(text: string): void {
 
 .banner-close:hover {
   opacity: 1;
-  background: rgba(255, 255, 255, 0.08);
+  background: var(--bg-hover);
 }
 
 .welcome {
@@ -469,7 +469,7 @@ function useExample(text: string): void {
 .welcome-path {
   font-family: var(--font-mono);
   font-size: 11.5px;
-  background: rgba(255, 255, 255, 0.07);
+  background: var(--code-inline-bg);
   padding: 1px 5px;
   border-radius: 4px;
   word-break: break-all;
@@ -488,7 +488,7 @@ function useExample(text: string): void {
   padding: 7px 12px;
   border-radius: 999px;
   border: 1px solid var(--border-strong);
-  background: rgba(255, 255, 255, 0.025);
+  background: var(--bg-subtle);
   color: var(--text-secondary);
   font-size: 12.5px;
   transition: background 0.12s, color 0.12s, border-color 0.12s;
@@ -497,7 +497,7 @@ function useExample(text: string): void {
 .chip:hover {
   background: var(--bg-hover);
   color: var(--text);
-  border-color: rgba(255, 255, 255, 0.25);
+  border-color: var(--border-hover);
 }
 
 .messages-scroll {

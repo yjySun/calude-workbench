@@ -1,6 +1,8 @@
 import { createApp } from 'vue'
-import 'highlight.js/styles/github-dark-dimmed.css'
 import './styles.css'
 import App from './App.vue'
+import { initTheme } from './store'
+
+initTheme()
 
 createApp(App).mount('#app')

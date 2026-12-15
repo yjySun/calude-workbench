@@ -1,4 +1,4 @@
-import { app, BrowserWindow, clipboard, dialog, ipcMain, shell } from 'electron'
+import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeTheme, shell } from 'electron'
 import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
@@ -15,6 +15,7 @@ import type {
   SessionMeta,
   SessionPatch,
   SessionState,
+  ThemeSource,
   Workspace
 } from '@shared/types'
 
@@ -207,6 +208,14 @@ function registerIpc(): void {
     }
   })
 
+  ipcMain.handle('session:setArchived', ({ }, payload: { sessionId: string; archived: boolean }) => {
+    const meta = store.updateSession(payload.sessionId, {
+      archived: payload.archived ? true : undefined
+    })
+    if (!meta) throw new Error('会话不存在')
+    send('session:state', { sessionId: meta.id, state: sessionState(meta) } satisfies SessionPatch)
+  })
+
   ipcMain.handle('session:setActive', ({ }, sessionId: string | null) => {
     if (sessionId && !store.getSessionMeta(sessionId)) return
     store.setLastActiveSession(sessionId ?? undefined)
@@ -266,6 +275,13 @@ function registerIpc(): void {
   ipcMain.handle('clipboard:write', ({ }, payload: { text: string }) => {
     clipboard.writeText(payload.text)
   })
+
+  ipcMain.handle('app:setTheme', ({ }, source: ThemeSource) => {
+    const next: ThemeSource = source === 'light' || source === 'dark' ? source : 'system'
+    nativeTheme.themeSource = next
+    const dark = next === 'dark' || (next === 'system' && nativeTheme.shouldUseDarkColors)
+    mainWindow?.setBackgroundColor(dark ? '#1a1918' : '#f8f4ed')
+  })
 }
 
 function createWindow(): void {
@@ -276,7 +292,7 @@ function createWindow(): void {
     minHeight: 620,
     title: 'Claude Workbench',
     show: false,
-    backgroundColor: '#1f1e1d',
+    backgroundColor: nativeTheme.shouldUseDarkColors ? '#1a1918' : '#f8f4ed',
     titleBarStyle: 'hiddenInset',
     trafficLightPosition: { x: 16, y: 18 },
     webPreferences: {

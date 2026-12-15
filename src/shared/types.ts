@@ -16,7 +16,10 @@ export interface SessionMeta {
   permissionMode: PermissionMode
   createdAt: number
   updatedAt: number
+  archived?: boolean
 }
+
+export type ThemeSource = 'light' | 'dark' | 'system'
 
 export interface TextBlock {
   type: 'text'

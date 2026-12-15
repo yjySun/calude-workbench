@@ -19,6 +19,7 @@ export interface ElectronApi {
   removeWorkspace(id: string): Promise<{ sessionIds: string[] }>
   createSession(workspaceId: string): Promise<SessionState>
   deleteSession(id: string): Promise<void>
+  setSessionArchived(id: string, archived: boolean): Promise<void>
   getSession(id: string): Promise<SessionDetail>
   send(sessionId: string, text: string): Promise<void>
   stop(sessionId: string): Promise<void>
@@ -29,6 +30,7 @@ export interface ElectronApi {
   openExternal(url: string): Promise<void>
   revealPath(target: string): Promise<void>
   copyText(text: string): Promise<void>
+  setTheme(source: import('./types').ThemeSource): Promise<void>
   onSessionState(cb: (patch: SessionPatch) => void): () => void
   onSessionMessages(cb: (update: MessagesUpdate) => void): () => void
   onSessionDeleted(cb: (payload: { sessionId: string }) => void): () => void

@@ -87,7 +87,7 @@ async function respond(decision: 'allow' | 'allow_session' | 'deny'): Promise<vo
   position: fixed;
   inset: 0;
   z-index: 100;
-  background: rgba(10, 10, 9, 0.62);
+  background: var(--overlay);
   backdrop-filter: blur(3px);
   display: flex;
   align-items: center;
@@ -101,10 +101,10 @@ async function respond(decision: 'allow' | 'allow_session' | 'deny'): Promise<vo
   max-height: 86vh;
   display: flex;
   flex-direction: column;
-  background: #262523;
+  background: var(--bg-elevated);
   border: 1px solid var(--border-strong);
   border-radius: 16px;
-  box-shadow: 0 24px 70px rgba(0, 0, 0, 0.55);
+  box-shadow: var(--shadow-dialog);
   padding: 20px 20px 16px;
 }
 
@@ -153,7 +153,7 @@ async function respond(decision: 'allow' | 'allow_session' | 'deny'): Promise<vo
   font-size: 11px;
   padding: 1px 6px;
   border-radius: 5px;
-  background: rgba(255, 255, 255, 0.08);
+  background: var(--code-inline-bg);
   color: var(--text-secondary);
   flex-shrink: 0;
 }
@@ -197,7 +197,7 @@ async function respond(decision: 'allow' | 'allow_session' | 'deny'): Promise<vo
 .input-pre {
   margin: 0;
   padding: 11px 13px;
-  background: #171716;
+  background: var(--pre-bg);
   border: 1px solid var(--border);
   border-radius: 10px;
   font-family: var(--font-mono);
@@ -240,7 +240,7 @@ async function respond(decision: 'allow' | 'allow_session' | 'deny'): Promise<vo
 
 .btn.primary {
   background: var(--accent);
-  color: #fff8f4;
+  color: var(--on-accent);
 }
 
 .btn.primary:hover:not(:disabled) {

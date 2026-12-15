@@ -133,12 +133,12 @@ onMounted(() => {
   background: var(--bg-elevated);
   border: 1px solid var(--border-strong);
   border-radius: 16px;
-  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.18);
+  box-shadow: var(--shadow-composer);
   transition: border-color 0.15s ease;
 }
 
 .composer:focus-within {
-  border-color: rgba(217, 119, 87, 0.55);
+  border-color: var(--accent-ring);
 }
 
 .composer-input {
@@ -179,7 +179,7 @@ onMounted(() => {
 
 .action-btn.send {
   background: var(--accent);
-  color: #fff8f4;
+  color: var(--on-accent);
 }
 
 .action-btn.send:hover:not(:disabled) {
@@ -187,18 +187,18 @@ onMounted(() => {
 }
 
 .action-btn.send:disabled {
-  background: rgba(255, 255, 255, 0.09);
+  background: var(--btn-disabled-bg);
   color: var(--text-muted);
 }
 
 .action-btn.stop {
-  background: rgba(231, 115, 115, 0.16);
-  border: 1px solid rgba(231, 115, 115, 0.4);
+  background: var(--danger-soft);
+  border: 1px solid var(--danger-border);
   color: var(--danger);
 }
 
 .action-btn.stop:hover {
-  background: rgba(231, 115, 115, 0.26);
+  background: var(--danger-soft-hover);
 }
 
 .composer-footer {

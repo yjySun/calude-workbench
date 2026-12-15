@@ -144,7 +144,7 @@ async function copyText(): Promise<void> {
   max-width: 78%;
   padding: 10px 14px;
   border-radius: 14px 14px 4px 14px;
-  background: #2e2c29;
+  background: var(--user-bubble-bg);
   color: var(--text);
   font-size: 14px;
   line-height: 1.65;
@@ -195,7 +195,7 @@ async function copyText(): Promise<void> {
   color: var(--text-muted);
   opacity: 0;
   transition: opacity 0.12s, background 0.12s, color 0.12s;
-  background: var(--bg);
+  background: var(--bg-content);
 }
 
 .assistant-body:hover .copy-btn {
@@ -292,8 +292,8 @@ async function copyText(): Promise<void> {
   padding: 10px 12px;
   border-radius: 9px;
   background: var(--danger-soft);
-  border: 1px solid rgba(231, 115, 115, 0.3);
-  color: #efb3b3;
+  border: 1px solid var(--danger-border);
+  color: var(--danger-text);
   font-size: 13px;
   line-height: 1.55;
   white-space: pre-wrap;

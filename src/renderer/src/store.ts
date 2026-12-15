@@ -5,6 +5,7 @@ import type {
   PermissionMode,
   PermissionRequest,
   SessionState,
+  ThemeSource,
   Workspace
 } from '@shared/types'
 
@@ -20,6 +21,11 @@ interface AppState {
   permissions: PermissionRequest[]
   drafts: Record<string, string>
   collapsed: Record<string, boolean>
+  expandedWorkspaces: Record<string, boolean>
+  archivedOpen: boolean
+  searchQuery: string
+  theme: ThemeSource
+  resolvedTheme: 'light' | 'dark'
   toast: string | null
 }
 
@@ -35,11 +41,60 @@ export const state = reactive<AppState>({
   permissions: [],
   drafts: {},
   collapsed: {},
+  expandedWorkspaces: {},
+  archivedOpen: false,
+  searchQuery: '',
+  theme: 'system',
+  resolvedTheme: 'light',
   toast: null
 })
 
 let toastTimer: ReturnType<typeof setTimeout> | null = null
 let listenersRegistered = false
+
+const THEME_KEY = 'cw-theme'
+
+function resolveTheme(source: ThemeSource): 'light' | 'dark' {
+  if (source === 'system') {
+    return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
+  }
+  return source
+}
+
+function applyTheme(): void {
+  state.resolvedTheme = resolveTheme(state.theme)
+  document.documentElement.dataset.theme = state.resolvedTheme
+  document.documentElement.style.colorScheme = state.resolvedTheme
+}
+
+/** 在挂载应用前同步执行，避免首帧主题闪烁 */
+export function initTheme(): void {
+  try {
+    const saved = localStorage.getItem(THEME_KEY)
+    if (saved === 'light' || saved === 'dark' || saved === 'system') state.theme = saved
+  } catch {
+    // localStorage 不可用时使用默认值
+  }
+  applyTheme()
+  window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
+    if (state.theme === 'system') {
+      applyTheme()
+      void window.api.setTheme('system').catch(() => {})
+    }
+  })
+  void window.api.setTheme(state.theme).catch(() => {})
+}
+
+export function setTheme(source: ThemeSource): void {
+  state.theme = source
+  try {
+    localStorage.setItem(THEME_KEY, source)
+  } catch {
+    // 忽略持久化失败
+  }
+  applyTheme()
+  void window.api.setTheme(source).catch(() => {})
+}
 
 export function showToast(message: string): void {
   state.toast = message
@@ -81,7 +136,10 @@ function removeSessionLocal(sessionId: string): void {
 }
 
 function mostRecentSession(): SessionState | null {
-  const all = Object.values(state.sessions).sort((a, b) => b.updatedAt - a.updatedAt)
+  const active = Object.values(state.sessions).filter((s) => !s.archived)
+  const all = (active.length > 0 ? active : Object.values(state.sessions)).sort(
+    (a, b) => b.updatedAt - a.updatedAt
+  )
   return all[0] ?? null
 }
 
@@ -192,6 +250,25 @@ export async function deleteSession(sessionId: string): Promise<void> {
   }
 }
 
+export async function setSessionArchived(sessionId: string, archived: boolean): Promise<void> {
+  const session = state.sessions[sessionId]
+  if (!session) return
+  const prev = session.archived
+  session.archived = archived || undefined
+  try {
+    await window.api.setSessionArchived(sessionId, archived)
+    if (archived && state.activeSessionId === sessionId) {
+      const next = mostRecentSession()
+      state.activeSessionId = next?.id ?? null
+      void window.api.setActiveSession(state.activeSessionId)
+      if (state.activeSessionId) await loadSession(state.activeSessionId)
+    }
+  } catch (err) {
+    session.archived = prev
+    showToast(cleanErrorMessage(err))
+  }
+}
+
 export async function addWorkspace(): Promise<Workspace | null> {
   try {
     const workspace = await window.api.addWorkspace()
@@ -277,7 +354,13 @@ export async function respondPermission(decision: PermissionDecision): Promise<v
 
 export function sessionsOfWorkspace(workspaceId: string): SessionState[] {
   return Object.values(state.sessions)
-    .filter((s) => s.workspaceId === workspaceId)
+    .filter((s) => s.workspaceId === workspaceId && !s.archived)
+    .sort((a, b) => b.updatedAt - a.updatedAt)
+}
+
+export function archivedSessions(): SessionState[] {
+  return Object.values(state.sessions)
+    .filter((s) => s.archived === true)
     .sort((a, b) => b.updatedAt - a.updatedAt)
 }
 
