@@ -737,8 +737,10 @@ onBeforeUnmount(() => {
 .mention-token {
   background: var(--accent-soft);
   color: var(--accent-strong);
-  border-radius: 4px;
+  border-radius: 5px;
   box-shadow: 0 0 0 1px var(--accent-border);
+  padding: 1px 4px;
+  margin: -1px -4px;
   -webkit-box-decoration-break: clone;
   box-decoration-break: clone;
 }
