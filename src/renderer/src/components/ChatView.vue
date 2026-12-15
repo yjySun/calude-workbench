@@ -23,7 +23,11 @@ const examples = [
 ]
 
 const messageList = activeMessages
-const activeQuestion = computed(() => state.questions[0] ?? null)
+const activeQuestion = computed(() => {
+  const id = state.activeSessionId
+  if (!id) return null
+  return state.questions.find((q) => q.sessionId === id) ?? null
+})
 const streamingIndex = computed(() => {
   if (!activeRunning.value) return -1
   return messageList.value.length - 1
@@ -61,6 +65,17 @@ function onScroll(): void {
 watch(activityKey, () => {
   if (stickToBottom) void nextTick(scrollToBottom)
 })
+
+// 新的问卷出现时滚到底部，避免被消息挤出可视区
+watch(
+  () => activeQuestion.value?.requestId,
+  (id) => {
+    if (id) {
+      stickToBottom = true
+      void nextTick(scrollToBottom)
+    }
+  }
+)
 
 watch(
   () => state.activeSessionId,
@@ -122,12 +137,6 @@ function useExample(text: string): void {
     </div>
 
     <template v-else>
-      <QuestionPanel
-        v-if="activeQuestion"
-        :key="activeQuestion.requestId"
-        :request="activeQuestion"
-      />
-
       <div v-if="!state.claudePath" class="banner warning">
         <AlertTriangle :size="15" />
         <div class="banner-text">
@@ -167,6 +176,11 @@ function useExample(text: string): void {
             :key="msg.id"
             :message="msg"
             :streaming="idx === streamingIndex"
+          />
+          <QuestionPanel
+            v-if="activeQuestion"
+            :key="activeQuestion.requestId"
+            :request="activeQuestion"
           />
         </div>
       </div>

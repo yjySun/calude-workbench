@@ -2,7 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { Check, ChevronRight, X } from 'lucide-vue-next'
 import type { QuestionRequest } from '@shared/types'
-import { respondQuestion, state } from '../store'
+import { respondQuestion } from '../store'
 
 const props = defineProps<{ request: QuestionRequest }>()
 
@@ -25,13 +25,6 @@ const activeIndex = computed(() =>
 )
 
 const current = computed(() => props.request.questions[activeIndex.value])
-
-const sessionTitle = computed(() => state.sessions[props.request.sessionId]?.title ?? '对话')
-const workspace = computed(() => {
-  const session = state.sessions[props.request.sessionId]
-  if (!session) return undefined
-  return state.workspaces.find((w) => w.id === session.workspaceId)
-})
 
 const isLast = computed(() => activeIndex.value >= props.request.questions.length - 1)
 
@@ -188,9 +181,6 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
           </button>
         </div>
         <div class="top-right">
-          <span v-if="workspace" class="context-text" :title="workspace.path">
-            {{ workspace.name }} / {{ sessionTitle }}
-          </span>
           <button class="close-btn" title="取消（Esc）" :disabled="busy" @click="skip">
             <X :size="16" />
           </button>
@@ -263,14 +253,16 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
       </div>
 
       <div class="panel-footer">
-        <button class="next-btn" :disabled="busy || !canAdvance" @click="nextOrSubmit">
-          <span>{{ isLast ? '提交回答' : '下一题' }}</span>
-          <ChevronRight v-if="!isLast" :size="15" />
-        </button>
+        <div class="footer-row">
+          <button class="next-btn" :disabled="busy || !canAdvance" @click="nextOrSubmit">
+            <span>{{ isLast ? '提交回答' : '下一题' }}</span>
+            <ChevronRight v-if="!isLast" :size="15" />
+          </button>
+          <span v-if="request.questions.length > 1" class="progress">
+            已回答 {{ answeredCount }} / {{ request.questions.length }}
+          </span>
+        </div>
         <span class="esc-hint">Esc 取消</span>
-        <span v-if="request.questions.length > 1" class="progress">
-          {{ answeredCount }} / {{ request.questions.length }}
-        </span>
       </div>
     </div>
   </div>
@@ -278,17 +270,15 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
 
 <style scoped>
 .question-panel {
-  flex-shrink: 0;
-  max-height: 64vh;
-  overflow-y: auto;
-  background: var(--bg-content);
-  border-bottom: 1px solid var(--border);
+  margin: 10px 0 2px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
+  border-radius: 10px;
 }
 
 .panel-inner {
-  max-width: 880px;
-  margin: 0 auto;
-  padding: 16px 24px 14px;
+  padding: 9px 13px 9px;
 }
 
 .panel-top {
@@ -307,10 +297,10 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
 }
 
 .q-tab {
-  height: 28px;
-  padding: 0 10px;
-  border-radius: 8px;
-  font-size: 12.5px;
+  height: 23px;
+  padding: 0 8px;
+  border-radius: 6px;
+  font-size: 11.5px;
   font-weight: 500;
   color: var(--text-muted);
   white-space: nowrap;
@@ -338,26 +328,13 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
 }
 
 .top-right {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-width: 0;
   flex-shrink: 0;
 }
 
-.context-text {
-  font-size: 11.5px;
-  color: var(--text-faint);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  max-width: 240px;
-}
-
 .close-btn {
-  width: 28px;
-  height: 28px;
-  border-radius: 8px;
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -372,12 +349,12 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
 }
 
 .question-title {
-  margin: 12px 0 12px;
+  margin: 7px 0 7px;
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
   flex-wrap: wrap;
-  font-size: 19px;
+  font-size: 15.5px;
   font-weight: 600;
   line-height: 1.45;
   color: var(--text);
@@ -385,9 +362,9 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
 }
 
 .multi-tag {
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 500;
-  padding: 2px 8px;
+  padding: 1px 7px;
   border-radius: 999px;
   background: var(--accent-soft);
   color: var(--accent-strong);
@@ -397,7 +374,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
 .options {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 1px;
 }
 
 .option-row {
@@ -405,9 +382,9 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
-  gap: 16px;
-  padding: 11px 12px;
-  border-radius: 12px;
+  gap: 12px;
+  padding: 6px 9px;
+  border-radius: 8px;
   border: 1px solid transparent;
   text-align: left;
   transition: background 0.12s, border-color 0.12s;
@@ -425,7 +402,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
 .option-main {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 2px;
   min-width: 0;
   flex: 1;
 }
@@ -433,12 +410,12 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
 .option-label-row {
   display: flex;
   align-items: center;
-  gap: 9px;
+  gap: 8px;
 }
 
 .check {
-  width: 18px;
-  height: 18px;
+  width: 16px;
+  height: 16px;
   border-radius: 50%;
   border: 1.5px solid var(--border-strong);
   color: var(--on-accent);
@@ -459,43 +436,42 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
 }
 
 .option-label {
-  font-size: 14.5px;
+  font-size: 13.5px;
   font-weight: 600;
   color: var(--text);
-  line-height: 1.45;
+  line-height: 1.4;
   word-break: break-word;
 }
 
 .option-desc {
-  padding-left: 27px;
-  font-size: 13px;
+  padding-left: 24px;
+  font-size: 12px;
   color: var(--text-secondary);
-  line-height: 1.55;
+  line-height: 1.45;
   word-break: break-word;
 }
 
 .option-preview {
-  margin: 4px 0 0 27px;
-  padding: 8px 10px;
+  margin: 3px 0 0 24px;
+  padding: 6px 8px;
   background: var(--pre-bg);
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: 7px;
   font-family: var(--font-mono);
-  font-size: 11px;
-  line-height: 1.5;
+  font-size: 10.5px;
+  line-height: 1.45;
   color: var(--text-secondary);
   white-space: pre-wrap;
   word-break: break-word;
-  max-height: 180px;
+  max-height: 140px;
   overflow: auto;
 }
 
 .option-key {
   flex-shrink: 0;
-  min-width: 20px;
-  padding-top: 1px;
+  min-width: 18px;
   text-align: right;
-  font-size: 12.5px;
+  font-size: 11.5px;
   color: var(--text-faint);
 }
 
@@ -515,8 +491,8 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
-  gap: 16px;
-  padding: 11px 12px;
+  gap: 12px;
+  padding: 6px 9px;
   text-align: left;
 }
 
@@ -530,14 +506,14 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
 }
 
 .other-input {
-  margin: -2px 12px 10px 39px;
-  height: 34px;
-  padding: 0 10px;
-  border-radius: 8px;
+  margin: -1px 9px 6px 33px;
+  height: 29px;
+  padding: 0 9px;
+  border-radius: 7px;
   border: 1px solid var(--border-strong);
   background: var(--bg-elevated);
   color: var(--text);
-  font-size: 13px;
+  font-size: 12.5px;
   outline: none;
 }
 
@@ -548,21 +524,28 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
 
 .panel-footer {
   display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 5px;
+  margin-top: 8px;
+}
+
+.footer-row {
+  display: flex;
   align-items: center;
-  gap: 16px;
-  margin-top: 12px;
+  gap: 11px;
 }
 
 .next-btn {
-  height: 34px;
-  padding: 0 14px;
+  height: 29px;
+  padding: 0 11px;
   display: inline-flex;
   align-items: center;
-  gap: 3px;
-  border-radius: 8px;
+  gap: 2px;
+  border-radius: 7px;
   background: var(--accent);
   color: var(--on-accent);
-  font-size: 13px;
+  font-size: 12px;
   font-weight: 500;
   white-space: nowrap;
   transition: background 0.12s, opacity 0.12s;
@@ -577,13 +560,12 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
 }
 
 .esc-hint {
-  font-size: 12px;
+  font-size: 11px;
   color: var(--text-muted);
 }
 
 .progress {
-  margin-left: auto;
-  font-size: 12px;
+  font-size: 11px;
   color: var(--text-muted);
 }
 </style>
