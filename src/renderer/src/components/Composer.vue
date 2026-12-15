@@ -215,47 +215,82 @@ function onInput(event: Event): void {
 
 interface TextSegment {
   text: string
-  mention: boolean
+  kind: 'file' | 'skill' | null
 }
 
 const fileSet = computed<Set<string>>(
   () => new Set(workspaceId.value ? state.files[workspaceId.value] ?? [] : [])
 )
 
-/** 把文本按 @文件路径 拆成片段，用于镜像层高亮已引用的文件 */
+const allSkills = computed<SlashCommandInfo[]>(() =>
+  workspaceId.value ? state.skills[workspaceId.value] ?? [] : []
+)
+
+/** 所有技能/命令的名称与别名（小写），用于镜像层高亮已选中的 /技能名 */
+const skillNameSet = computed<Set<string>>(() => {
+  const names = new Set<string>()
+  for (const cmd of allSkills.value) {
+    names.add(cmd.name.toLowerCase())
+    for (const alias of cmd.aliases ?? []) names.add(alias.toLowerCase())
+  }
+  return names
+})
+
+/** 把文本按 @文件路径 与 /技能名 拆成片段，用于镜像层高亮已引用的文件和已选中的技能 */
 const mentionSegments = computed<TextSegment[]>(() => {
   const value = mirrorText.value
   if (!value) return []
   const files = fileSet.value
-  if (files.size === 0) return [{ text: value, mention: false }]
+  const skills = skillNameSet.value
+  if (files.size === 0 && skills.size === 0) return [{ text: value, kind: null }]
   const segments: TextSegment[] = []
-  const regex = /(^|\s)(@[^\s]+)/g
+  const regex =
+    /(?:^|\s)(@[^\s]+)|(?:^|[\s"'(\[{<]|[^\x00-\x7F])(\/[^\s/]+)/g
   let lastIndex = 0
   let match: RegExpExecArray | null
   while ((match = regex.exec(value)) !== null) {
-    const token = match[2]
-    if (!files.has(token.slice(1))) continue
-    const tokenStart = match.index + match[1].length
+    const fileToken = match[1]
+    const slashToken = match[2]
+    const token = fileToken ?? slashToken
+    let matched = false
+    if (fileToken) matched = files.has(fileToken.slice(1))
+    else if (slashToken) matched = skills.has(slashToken.slice(1).toLowerCase())
+    if (!token || !matched) continue
+    const tokenStart = match.index + match[0].length - token.length
     if (tokenStart > lastIndex) {
-      segments.push({ text: value.slice(lastIndex, tokenStart), mention: false })
+      segments.push({ text: value.slice(lastIndex, tokenStart), kind: null })
     }
-    segments.push({ text: token, mention: true })
+    segments.push({ text: token, kind: fileToken ? 'file' : 'skill' })
     lastIndex = tokenStart + token.length
   }
   if (lastIndex < value.length) {
-    segments.push({ text: value.slice(lastIndex), mention: false })
+    segments.push({ text: value.slice(lastIndex), kind: null })
   }
   return segments
 })
 
-/** 输入框整段内容为 `/xxx`（不含空白）时触发技能菜单 */
-const slashQuery = computed<string | null>(() => {
+interface SlashTrigger {
+  /** `/` 在文本中的起始位置 */
+  start: number
+  /** 触发词结束位置（当前光标） */
+  end: number
+  /** `/` 之后已输入的内容 */
+  query: string
+}
+
+/** 光标处正在输入的 `/xxx` 触发词（支持在文本任意位置、任意行触发） */
+const slashTrigger = computed<SlashTrigger | null>(() => {
   const value = text.value
-  if (!value.startsWith('/')) return null
-  const rest = value.slice(1)
-  if (/\s/.test(rest)) return null
-  return rest
+  const pos = Math.min(Math.max(caret.value, 0), value.length)
+  const before = value.slice(0, pos)
+  // `/` 需位于开头、空白、非 ASCII 字符（中文等）或左括弧/引号之后，避免误触发 URL、路径等
+  const match = /(?:^|[\s"'(\[{<]|[^\x00-\x7F])\/([^\s/]*)$/.exec(before)
+  if (!match) return null
+  const start = pos - match[1].length - 1
+  return { start, end: pos, query: match[1] }
 })
+
+const slashQuery = computed<string | null>(() => slashTrigger.value?.query ?? null)
 
 interface FileTrigger {
   /** `@` 在文本中的起始位置 */
@@ -296,9 +331,6 @@ const menuOpen = computed(
   () => speechState.value === 'idle' && (showSlash.value || showFiles.value)
 )
 
-const allSkills = computed<SlashCommandInfo[]>(() =>
-  workspaceId.value ? state.skills[workspaceId.value] ?? [] : []
-)
 const loadingSkills = computed(
   () => workspaceId.value ? Boolean(state.skillsLoading[workspaceId.value]) : false
 )
@@ -394,15 +426,19 @@ function resize(): void {
 }
 
 function chooseSkill(cmd: SlashCommandInfo): void {
-  text.value = `/${cmd.name} `
+  const trigger = slashTrigger.value
+  if (!trigger) return
+  const insert = `/${cmd.name} `
+  const value = text.value
+  text.value = value.slice(0, trigger.start) + insert + value.slice(trigger.end)
   dismissedQuery.value = null
+  const nextPos = trigger.start + insert.length
+  caret.value = nextPos
   void nextTick(() => {
     const el = textareaRef.value
     if (el) {
       el.focus()
-      const pos = el.value.length
-      el.setSelectionRange(pos, pos)
-      caret.value = pos
+      el.setSelectionRange(nextPos, nextPos)
     }
     resize()
   })
@@ -832,7 +868,7 @@ onBeforeUnmount(() => {
         </div>
       </div>
       <div class="composer-input-wrap">
-        <div ref="mirrorRef" class="composer-mirror" aria-hidden="true"><span v-for="(seg, idx) in mentionSegments" :key="idx" class="mirror-seg" :class="{ 'mention-token': seg.mention }">{{ seg.text }}</span><span>&#8203;</span></div>
+        <div ref="mirrorRef" class="composer-mirror" aria-hidden="true"><span v-for="(seg, idx) in mentionSegments" :key="idx" class="mirror-seg" :class="{ 'mention-token': seg.kind === 'file', 'skill-token': seg.kind === 'skill' }">{{ seg.text }}</span><span>&#8203;</span></div>
         <textarea
           ref="textareaRef"
           v-model="text"
@@ -1247,15 +1283,25 @@ onBeforeUnmount(() => {
   color: var(--text);
 }
 
-.mention-token {
-  background: var(--accent-soft);
-  color: var(--accent-strong);
+.mention-token,
+.skill-token {
   border-radius: 5px;
-  box-shadow: 0 0 0 1px var(--accent-border);
   padding: 1px 4px;
   margin: -1px -4px;
   -webkit-box-decoration-break: clone;
   box-decoration-break: clone;
+}
+
+.mention-token {
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+  box-shadow: 0 0 0 1px var(--accent-border);
+}
+
+.skill-token {
+  background: var(--skill-soft);
+  color: var(--skill-strong);
+  box-shadow: 0 0 0 1px var(--skill-border);
 }
 
 .composer-input {
