@@ -718,8 +718,20 @@ function registerIpc(): void {
       dir = requestedPath
     } else {
       if (!mainWindow) return null
+      const lastWorkspace =
+        store.getRecentWorkspaces()[0]?.path ?? store.getIndex().workspaces[0]?.path
+      let defaultPath: string | undefined
+      if (lastWorkspace) {
+        try {
+          const parent = path.dirname(lastWorkspace)
+          if (fs.statSync(parent).isDirectory()) defaultPath = parent
+        } catch {
+          // 上次路径已不存在时忽略，使用系统默认目录
+        }
+      }
       const result = await dialog.showOpenDialog(mainWindow, {
         title: '选择工作区文件夹',
+        defaultPath,
         properties: ['openDirectory', 'createDirectory']
       })
       if (result.canceled || result.filePaths.length === 0) return null
