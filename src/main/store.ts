@@ -45,7 +45,8 @@ export class Store {
       return {
         workspaces: Array.isArray(parsed.workspaces) ? parsed.workspaces : [],
         sessions: Array.isArray(parsed.sessions) ? parsed.sessions : [],
-        lastActiveSessionId: parsed.lastActiveSessionId
+        lastActiveSessionId: parsed.lastActiveSessionId,
+        lastModel: typeof parsed.lastModel === 'string' ? parsed.lastModel : undefined
       }
     } catch {
       return { workspaces: [], sessions: [] }
@@ -106,6 +107,12 @@ export class Store {
 
   setLastActiveSession(id: string | undefined): void {
     this.index.lastActiveSessionId = id
+    this.writeIndex()
+  }
+
+  setLastModel(model: string | undefined): void {
+    if (this.index.lastModel === model) return
+    this.index.lastModel = model
     this.writeIndex()
   }
 

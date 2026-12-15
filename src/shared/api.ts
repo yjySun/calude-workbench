@@ -1,5 +1,6 @@
 import type {
   InitData,
+  ModelOption,
   MessagesUpdate,
   PermissionDecision,
   PermissionRequest,
@@ -33,6 +34,7 @@ export interface ElectronApi {
   copyText(text: string): Promise<void>
   setTheme(source: import('./types').ThemeSource): Promise<void>
   listSkills(workspaceId: string): Promise<SlashCommandInfo[]>
+  listModels(): Promise<ModelOption[]>
   listFiles(workspaceId: string): Promise<string[]>
   onSessionState(cb: (patch: SessionPatch) => void): () => void
   onSessionMessages(cb: (update: MessagesUpdate) => void): () => void

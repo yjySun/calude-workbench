@@ -6,6 +6,7 @@ import {
   activeRunning,
   activeSession,
   activeWorkspace,
+  loadModels,
   loadSkills,
   loadWorkspaceFiles,
   sendMessage,
@@ -17,13 +18,6 @@ import {
 
 const emit = defineEmits<{ (e: 'sent'): void }>()
 
-const models = [
-  { value: '', label: '默认模型' },
-  { value: 'opus', label: 'Opus' },
-  { value: 'sonnet', label: 'Sonnet' },
-  { value: 'haiku', label: 'Haiku' }
-]
-
 const permissionModes: Array<{ value: PermissionMode; label: string; description: string }> = [
   { value: 'default', label: '手动', description: '修改文件或执行大部分命令前都会询问' },
   { value: 'acceptEdits', label: '自动接受编辑', description: '自动接受文件编辑与删除，执行命令前仍会询问' },
@@ -33,6 +27,30 @@ const permissionModes: Array<{ value: PermissionMode; label: string; description
 
 const modeMenuOpen = ref(false)
 const modeMenuRef = ref<HTMLElement | null>(null)
+const modelMenuOpen = ref(false)
+const modelMenuRef = ref<HTMLElement | null>(null)
+
+const selectedModel = computed(() => activeSession.value?.model || 'default')
+
+const currentModel = computed(
+  () =>
+    state.models.find((m) => m.value === selectedModel.value) ?? {
+      value: selectedModel.value,
+      displayName: activeSession.value?.model || '默认模型',
+      description: ''
+    }
+)
+
+function toggleModelMenu(): void {
+  modelMenuOpen.value = !modelMenuOpen.value
+  if (modelMenuOpen.value) void loadModels()
+}
+
+function selectModel(value: string): void {
+  modelMenuOpen.value = false
+  const next = value === 'default' ? '' : value
+  if ((activeSession.value?.model ?? '') !== next) void setModel(next)
+}
 
 const currentMode = computed(
   () =>
@@ -43,11 +61,6 @@ const currentMode = computed(
 function selectMode(mode: PermissionMode): void {
   modeMenuOpen.value = false
   if (activeSession.value?.permissionMode !== mode) void setPermissionMode(mode)
-}
-
-function onModelChange(event: Event): void {
-  const value = (event.target as HTMLSelectElement).value
-  void setModel(value)
 }
 
 const textareaRef = ref<HTMLTextAreaElement | null>(null)
@@ -443,6 +456,9 @@ function onDocumentMouseDown(event: MouseEvent): void {
   if (modeMenuOpen.value && !modeMenuRef.value?.contains(target)) {
     modeMenuOpen.value = false
   }
+  if (modelMenuOpen.value && !modelMenuRef.value?.contains(target)) {
+    modelMenuOpen.value = false
+  }
   if (!menuOpen.value) return
   if (menuRef.value?.contains(target)) return
   if (textareaRef.value?.contains(target)) return
@@ -451,6 +467,7 @@ function onDocumentMouseDown(event: MouseEvent): void {
 
 onMounted(() => {
   document.addEventListener('mousedown', onDocumentMouseDown, true)
+  void loadModels()
   resize()
   textareaRef.value?.focus()
 })
@@ -552,15 +569,41 @@ onBeforeUnmount(() => {
       </div>
       <div class="composer-toolbar">
         <div class="toolbar-left">
-          <div class="select-wrap" title="切换模型（对后续消息生效）">
-            <select
-              class="toolbar-select"
-              :value="activeSession?.model ?? ''"
-              @change="onModelChange"
+          <div ref="modelMenuRef" class="mode-wrap" title="切换模型（对后续消息生效）">
+            <button
+              type="button"
+              class="toolbar-select mode-trigger"
+              :aria-expanded="modelMenuOpen"
+              @click="toggleModelMenu"
             >
-              <option v-for="m in models" :key="m.value" :value="m.value">{{ m.label }}</option>
-            </select>
-            <ChevronDown :size="13" class="select-chevron" />
+              <span class="model-trigger-label">{{ currentModel.displayName }}</span>
+              <ChevronDown :size="13" class="mode-chevron" :class="{ open: modelMenuOpen }" />
+            </button>
+            <Transition name="mode-pop">
+              <div
+                v-if="modelMenuOpen"
+                class="mode-menu model-menu-left"
+                role="listbox"
+                aria-label="选择模型"
+              >
+                <button
+                  v-for="m in state.models"
+                  :key="m.value"
+                  type="button"
+                  class="mode-item"
+                  :class="{ active: m.value === selectedModel }"
+                  role="option"
+                  :aria-selected="m.value === selectedModel"
+                  @click="selectModel(m.value)"
+                >
+                  <span class="mode-item-label">{{ m.displayName }}</span>
+                  <span class="mode-item-desc">{{ m.description }}</span>
+                </button>
+                <div v-if="state.models.length === 0" class="model-empty">
+                  {{ state.modelsLoading ? '正在加载模型…' : '没有可用的模型' }}
+                </div>
+              </div>
+            </Transition>
           </div>
         </div>
         <div class="toolbar-right">
@@ -992,6 +1035,26 @@ onBeforeUnmount(() => {
   font-size: 12.5px;
   font-weight: 600;
   color: var(--text);
+}
+
+.model-menu-left {
+  left: 0;
+  right: auto;
+  width: 320px;
+}
+
+.model-trigger-label {
+  max-width: 200px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.model-empty {
+  padding: 10px 9px;
+  font-size: 12px;
+  text-align: center;
+  color: var(--text-muted);
 }
 
 .mode-item.danger .mode-item-label {

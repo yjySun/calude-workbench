@@ -1,5 +1,12 @@
 export type PermissionMode = 'default' | 'acceptEdits' | 'plan' | 'bypassPermissions'
 
+export interface ModelOption {
+  value: string
+  displayName: string
+  description: string
+  resolvedModel?: string
+}
+
 export interface Workspace {
   id: string
   name: string
@@ -99,6 +106,8 @@ export interface PersistedIndex {
   workspaces: Workspace[]
   sessions: SessionMeta[]
   lastActiveSessionId?: string
+  /** 上一次在任意会话中选择的模型，新对话默认沿用 */
+  lastModel?: string
 }
 
 export interface SessionPatch {

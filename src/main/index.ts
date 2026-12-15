@@ -11,6 +11,7 @@ import { Store } from './store'
 import type {
   InitData,
   MessagesUpdate,
+  ModelOption,
   PermissionDecision,
   PermissionMode,
   PermissionRequest,
@@ -147,6 +148,11 @@ const SKILLS_TTL_MS = 30_000
 const SKILLS_TIMEOUT_MS = 15_000
 const skillsCache = new Map<string, { at: number; commands: SlashCommandInfo[] }>()
 const skillsInflight = new Map<string, Promise<SlashCommandInfo[]>>()
+
+const MODELS_TTL_MS = 60_000
+const MODELS_TIMEOUT_MS = 15_000
+let modelsCache: { at: number; models: ModelOption[] } | null = null
+let modelsInflight: Promise<ModelOption[]> | null = null
 
 const execFileAsync = promisify(execFile)
 
@@ -337,6 +343,65 @@ function getWorkspaceCommands(workspacePath: string): Promise<SlashCommandInfo[]
   return task
 }
 
+async function fetchModels(): Promise<ModelOption[]> {
+  if (!claudePath) return []
+  const abortController = new AbortController()
+  let timer: NodeJS.Timeout | undefined
+  try {
+    const q = query({
+      prompt: (async function* (): AsyncGenerator<never> {
+        await new Promise<void>(() => {})
+      })(),
+      options: {
+        cwd: os.homedir(),
+        pathToClaudeCodeExecutable: claudePath,
+        permissionMode: 'default',
+        includePartialMessages: false,
+        settingSources: ['user', 'project', 'local'],
+        abortController,
+        env: buildClaudeEnv(),
+        stderr: () => {}
+      }
+    })
+    const raw = await Promise.race([
+      q.supportedModels(),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('获取模型列表超时')), MODELS_TIMEOUT_MS)
+      })
+    ])
+    return raw.map((m) => ({
+      value: m.value,
+      displayName: m.displayName,
+      description: m.description,
+      resolvedModel: m.resolvedModel
+    }))
+  } finally {
+    if (timer) clearTimeout(timer)
+    abortController.abort()
+  }
+}
+
+function getModels(): Promise<ModelOption[]> {
+  if (modelsCache && Date.now() - modelsCache.at < MODELS_TTL_MS) {
+    return Promise.resolve(modelsCache.models)
+  }
+  if (modelsInflight) return modelsInflight
+  const task = fetchModels()
+    .then((models) => {
+      modelsCache = { at: Date.now(), models }
+      return models
+    })
+    .catch((err) => {
+      console.warn('[models] 加载模型列表失败', err)
+      return modelsCache?.models ?? []
+    })
+    .finally(() => {
+      modelsInflight = null
+    })
+  modelsInflight = task
+  return task
+}
+
 function registerIpc(): void {
   ipcMain.handle('app:init', (): InitData => {
     const index = store.getIndex()
@@ -388,6 +453,7 @@ function registerIpc(): void {
       workspaceId,
       title: '新对话',
       permissionMode: 'bypassPermissions',
+      model: store.getIndex().lastModel || undefined,
       createdAt: now,
       updatedAt: now
     }
@@ -443,6 +509,7 @@ function registerIpc(): void {
     if (!meta) return
     const runtime = getOrCreateRuntime(meta)
     await runtime.setModel(payload.model)
+    store.setLastModel(payload.model || undefined)
   })
 
   ipcMain.handle(
@@ -492,6 +559,8 @@ function registerIpc(): void {
     if (!workspace) return Promise.resolve([])
     return getWorkspaceCommands(workspace.path)
   })
+
+  ipcMain.handle('models:list', (): Promise<ModelOption[]> => getModels())
 
   ipcMain.handle('files:list', ({ }, workspaceId: string): Promise<string[]> => {
     const workspace = store.getIndex().workspaces.find((w) => w.id === workspaceId)

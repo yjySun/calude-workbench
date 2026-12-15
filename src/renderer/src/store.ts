@@ -1,6 +1,7 @@
 import { computed, reactive } from 'vue'
 import type {
   ChatMessage,
+  ModelOption,
   PermissionDecision,
   PermissionMode,
   PermissionRequest,
@@ -32,6 +33,8 @@ interface AppState {
   usage: UsageEntry[]
   skills: Record<string, SlashCommandInfo[]>
   skillsLoading: Record<string, boolean>
+  models: ModelOption[]
+  modelsLoading: boolean
   /** 执行完成但用户尚未查看的会话 */
   unread: Record<string, boolean>
   files: Record<string, string[]>
@@ -59,6 +62,8 @@ export const state = reactive<AppState>({
   usage: [],
   skills: {},
   skillsLoading: {},
+  models: [],
+  modelsLoading: false,
   unread: {},
   files: {},
   filesLoading: {}
@@ -232,6 +237,7 @@ export async function initApp(): Promise<void> {
     state.sessions[session.id] = session
   }
   state.ready = true
+  void loadModels()
   const preferred = data.lastActiveSessionId && state.sessions[data.lastActiveSessionId]
     ? data.lastActiveSessionId
     : mostRecentSession()?.id ?? null
@@ -403,6 +409,20 @@ export async function loadSkills(workspaceId: string, force = false): Promise<vo
     if (!state.skills[workspaceId]) state.skills[workspaceId] = []
   } finally {
     state.skillsLoading[workspaceId] = false
+  }
+}
+
+export async function loadModels(force = false): Promise<void> {
+  if (state.modelsLoading) return
+  if (!force && state.models.length > 0) return
+  state.modelsLoading = true
+  try {
+    const list = await window.api.listModels()
+    state.models = Array.isArray(list) ? list : []
+  } catch (err) {
+    console.warn('[models] 加载模型列表失败', err)
+  } finally {
+    state.modelsLoading = false
   }
 }
 
