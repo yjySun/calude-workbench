@@ -12,6 +12,7 @@ import {
   state
 } from '../store'
 import MessageItem from './MessageItem.vue'
+import MessageRail from './MessageRail.vue'
 import Composer from './Composer.vue'
 import QuestionPanel from './QuestionPanel.vue'
 import BranchSwitcher from './BranchSwitcher.vue'
@@ -101,6 +102,11 @@ watch(
 function onSent(): void {
   stickToBottom = true
   void nextTick(scrollToBottom)
+}
+
+function onJump(): void {
+  // 从右侧导航条跳转到历史消息时，暂停自动吸底，避免流式输出把视图拽回底部
+  stickToBottom = false
 }
 
 function dismissError(): void {
@@ -197,20 +203,24 @@ function useExample(text: string): void {
         </div>
       </div>
 
-      <div v-else ref="scroller" class="messages-scroll" @scroll="onScroll">
-        <div class="messages-inner">
-          <MessageItem
-            v-for="(msg, idx) in messageList"
-            :key="msg.id"
-            :message="msg"
-            :streaming="idx === streamingIndex"
-          />
-          <QuestionPanel
-            v-if="activeQuestion"
-            :key="activeQuestion.requestId"
-            :request="activeQuestion"
-          />
+      <div v-else class="messages-area">
+        <div ref="scroller" class="messages-scroll" @scroll="onScroll">
+          <div class="messages-inner">
+            <MessageItem
+              v-for="(msg, idx) in messageList"
+              :key="msg.id"
+              :data-message-id="msg.id"
+              :message="msg"
+              :streaming="idx === streamingIndex"
+            />
+            <QuestionPanel
+              v-if="activeQuestion"
+              :key="activeQuestion.requestId"
+              :request="activeQuestion"
+            />
+          </div>
         </div>
+        <MessageRail :scroller="scroller" :messages="messageList" @jump="onJump" />
       </div>
 
       <Composer @sent="onSent" />
@@ -479,6 +489,13 @@ function useExample(text: string): void {
   background: var(--bg-hover);
   color: var(--text);
   border-color: var(--border-hover);
+}
+
+.messages-area {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
 }
 
 .messages-scroll {
