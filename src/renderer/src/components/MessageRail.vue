@@ -404,12 +404,13 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+/* 浮在消息区右侧留白里、原生滚动条（9px）的左边，不额外占列 */
 .rail {
   position: absolute;
   top: 0;
   bottom: 0;
-  right: 0;
-  width: 32px;
+  right: 10px;
+  width: 24px;
   pointer-events: none;
   z-index: 4;
 }
@@ -445,16 +446,16 @@ onBeforeUnmount(() => {
 
 .rail-tick {
   position: absolute;
-  right: 4px;
-  transform: translateY(-50%);
-  width: 18px;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: 24px;
   height: 10px;
   padding: 0;
   border: none;
   background: transparent;
   display: flex;
   align-items: center;
-  justify-content: flex-end;
+  justify-content: center;
   cursor: pointer;
   pointer-events: auto;
 }
@@ -489,7 +490,7 @@ onBeforeUnmount(() => {
 
 .rail-preview {
   position: absolute;
-  right: 24px;
+  right: 28px;
   transform: translateY(-50%);
   width: 300px;
   max-width: min(300px, 42vw);
