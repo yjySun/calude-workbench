@@ -431,6 +431,14 @@ export async function listRecentWorkspaces(): Promise<RecentWorkspace[]> {
   }
 }
 
+export async function removeRecentWorkspace(path: string): Promise<void> {
+  try {
+    await window.api.removeRecentWorkspace(path)
+  } catch (err) {
+    showToast(cleanErrorMessage(err))
+  }
+}
+
 export async function reorderWorkspaces(orderedIds: string[]): Promise<void> {
   const byId = new Map(state.workspaces.map((w) => [w.id, w]))
   const next: Workspace[] = []

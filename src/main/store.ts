@@ -125,6 +125,12 @@ export class Store {
     this.writeIndex()
   }
 
+  removeRecentWorkspace(targetPath: string): void {
+    if (!targetPath) return
+    this.index.recentWorkspaces = this.getRecentWorkspaces().filter((w) => w.path !== targetPath)
+    this.writeIndex()
+  }
+
   removeWorkspace(workspaceId: string): string[] {
     const removedSessionIds = this.index.sessions
       .filter((s) => s.workspaceId === workspaceId)

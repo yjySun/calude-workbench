@@ -595,6 +595,10 @@ function registerIpc(): void {
 
   ipcMain.handle('workspace:recent', () => store.getRecentWorkspaces())
 
+  ipcMain.handle('workspace:removeRecent', ({ }, targetPath: string) => {
+    store.removeRecentWorkspace(typeof targetPath === 'string' ? targetPath : '')
+  })
+
   ipcMain.handle('workspace:reorder', ({ }, orderedIds: string[]) => {
     store.reorderWorkspaces(Array.isArray(orderedIds) ? orderedIds : [])
   })

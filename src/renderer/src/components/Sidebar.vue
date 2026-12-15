@@ -22,6 +22,7 @@ import {
   createSession,
   deleteSession,
   listRecentWorkspaces,
+  removeRecentWorkspace,
   removeWorkspace,
   reorderSessions,
   reorderWorkspaces,
@@ -29,6 +30,7 @@ import {
   sessionsOfWorkspace,
   setNotifyEnabled,
   setSessionArchived,
+  showToast,
   state
 } from '../store'
 import ThemeToggle from './ThemeToggle.vue'
@@ -255,6 +257,12 @@ async function onPickRecent(item: RecentWorkspace): Promise<void> {
   recentOpen.value = false
   await addWorkspace(item.path)
   await refreshRecent()
+}
+
+async function onRemoveRecent(item: RecentWorkspace): Promise<void> {
+  await removeRecentWorkspace(item.path)
+  await refreshRecent()
+  showToast(`已从最近列表移除「${item.name}」`)
 }
 
 async function onBrowseWorkspace(): Promise<void> {
@@ -514,21 +522,29 @@ function onSessionDrop(e: DragEvent, session: SessionState): void {
 
       <div v-if="recentOpen" class="recent-menu">
         <div class="recent-title">最近添加的项目</div>
-        <button
+        <div
           v-for="item in recentList"
           :key="item.path"
           class="recent-item"
           :title="item.path"
-          @click="onPickRecent(item)"
         >
-          <Folder :size="14" :stroke-width="1.8" class="recent-icon" />
-          <span class="recent-main">
-            <span class="recent-name">{{ item.name }}</span>
-            <span class="recent-path">{{ item.path }}</span>
-          </span>
-          <span v-if="isWorkspaceAdded(item)" class="recent-tag">已添加</span>
-          <span v-else class="recent-time">{{ formatRelativeTime(item.lastUsedAt, now) }}</span>
-        </button>
+          <button class="recent-main" @click="onPickRecent(item)">
+            <Folder :size="14" :stroke-width="1.8" class="recent-icon" />
+            <span class="recent-text">
+              <span class="recent-name">{{ item.name }}</span>
+              <span class="recent-path">{{ item.path }}</span>
+            </span>
+            <span v-if="isWorkspaceAdded(item)" class="recent-tag">已添加</span>
+            <span v-else class="recent-time">{{ formatRelativeTime(item.lastUsedAt, now) }}</span>
+          </button>
+          <button
+            class="icon-btn danger recent-del"
+            title="从最近列表中移除"
+            @click.stop="onRemoveRecent(item)"
+          >
+            <Trash2 :size="11" />
+          </button>
+        </div>
         <div v-if="recentList.length > 0" class="recent-divider"></div>
         <button class="recent-item browse" @click="onBrowseWorkspace">
           <FolderOpen :size="14" :stroke-width="1.8" class="recent-icon" />
@@ -920,8 +936,6 @@ function onSessionDrop(e: DragEvent, session: SessionState): void {
   width: 100%;
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 6px 7px;
   border-radius: 7px;
   text-align: left;
   transition: background 0.1s;
@@ -929,6 +943,11 @@ function onSessionDrop(e: DragEvent, session: SessionState): void {
 
 .recent-item:hover {
   background: var(--bg-hover);
+}
+
+.recent-item.browse {
+  gap: 8px;
+  padding: 6px 7px;
 }
 
 .recent-icon {
@@ -944,8 +963,31 @@ function onSessionDrop(e: DragEvent, session: SessionState): void {
   flex: 1;
   min-width: 0;
   display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 4px 6px 7px;
+  text-align: left;
+}
+
+.recent-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
   flex-direction: column;
   gap: 1px;
+}
+
+.recent-del {
+  margin-right: 4px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.1s, background 0.12s, color 0.12s;
+}
+
+.recent-item:hover .recent-del,
+.recent-item:focus-within .recent-del {
+  opacity: 1;
+  pointer-events: auto;
 }
 
 .recent-name {
