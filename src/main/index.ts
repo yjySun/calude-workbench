@@ -876,6 +876,20 @@ function registerIpc(): void {
     shell.showItemInFolder(payload.path)
   })
 
+  ipcMain.handle('shell:openPath', async ({ }, payload: { path: string }): Promise<void> => {
+    const target = typeof payload?.path === 'string' ? payload.path : ''
+    if (!target) throw new Error('无效的文件夹路径')
+    let stat: fs.Stats
+    try {
+      stat = await fs.promises.stat(target)
+    } catch {
+      throw new Error(`文件夹不存在：${target}`)
+    }
+    if (!stat.isDirectory()) throw new Error(`不是文件夹：${target}`)
+    const error = await shell.openPath(target)
+    if (error) throw new Error(`无法打开文件夹：${error}`)
+  })
+
   ipcMain.handle('clipboard:write', ({ }, payload: { text: string }) => {
     clipboard.writeText(payload.text)
   })

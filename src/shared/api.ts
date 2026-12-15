@@ -39,6 +39,7 @@ export interface ElectronApi {
   respondQuestion(response: QuestionAnswer): Promise<void>
   openExternal(url: string): Promise<void>
   revealPath(target: string): Promise<void>
+  openPath(target: string): Promise<void>
   copyText(text: string): Promise<void>
   getGitStatus(workspaceId: string): Promise<import('./types').GitStatus>
   checkoutBranch(workspaceId: string, branch: string): Promise<void>

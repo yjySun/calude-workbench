@@ -22,6 +22,7 @@ import {
   createSession,
   deleteSession,
   listRecentWorkspaces,
+  openFolder,
   removeRecentWorkspace,
   removeWorkspace,
   reorderSessions,
@@ -41,8 +42,16 @@ const now = ref(Date.now())
 const recentOpen = ref(false)
 const recentList = ref<RecentWorkspace[]>([])
 const projectSection = ref<HTMLElement | null>(null)
+const contextMenu = ref<{ workspaceId: string; x: number; y: number } | null>(null)
+const CONTEXT_MENU_WIDTH = 168
+const CONTEXT_MENU_HEIGHT = 76
+
+function closeContextMenu(): void {
+  contextMenu.value = null
+}
 
 function onDocMousedown(e: MouseEvent): void {
+  if (contextMenu.value) closeContextMenu()
   if (!recentOpen.value) return
   const el = projectSection.value
   if (el && e.target instanceof Node && el.contains(e.target)) return
@@ -50,7 +59,10 @@ function onDocMousedown(e: MouseEvent): void {
 }
 
 function onDocKeydown(e: KeyboardEvent): void {
-  if (e.key === 'Escape' && recentOpen.value) recentOpen.value = false
+  if (e.key === 'Escape') {
+    if (contextMenu.value) closeContextMenu()
+    if (recentOpen.value) recentOpen.value = false
+  }
 }
 
 let clock: ReturnType<typeof setInterval> | null = null
@@ -283,6 +295,31 @@ async function onRemoveWorkspace(workspace: Workspace): Promise<void> {
   const ok = window.confirm(`移除工作区「${workspace.name}」？\n其下的所有对话记录也会一并删除。`)
   if (!ok) return
   await removeWorkspace(workspace.id)
+}
+
+function onWorkspaceContextMenu(e: MouseEvent, workspace: Workspace): void {
+  e.preventDefault()
+  recentOpen.value = false
+  const x = Math.min(e.clientX, window.innerWidth - CONTEXT_MENU_WIDTH - 8)
+  const y = Math.min(e.clientY, window.innerHeight - CONTEXT_MENU_HEIGHT - 8)
+  contextMenu.value = { workspaceId: workspace.id, x: Math.max(8, x), y: Math.max(8, y) }
+}
+
+function contextWorkspace(): Workspace | undefined {
+  const id = contextMenu.value?.workspaceId
+  return id ? state.workspaces.find((w) => w.id === id) : undefined
+}
+
+function onContextOpenFolder(): void {
+  const ws = contextWorkspace()
+  closeContextMenu()
+  if (ws) void openFolder(ws.path)
+}
+
+function onContextRemoveWorkspace(): void {
+  const ws = contextWorkspace()
+  closeContextMenu()
+  if (ws) void onRemoveWorkspace(ws)
 }
 
 async function onDeleteSession(sessionId: string, title: string): Promise<void> {
@@ -586,6 +623,7 @@ function onSessionDrop(e: DragEvent, session: SessionState): void {
           :draggable="true"
           @dragstart="onWorkspaceDragStart($event, ws)"
           @dragend="resetDrag"
+          @contextmenu="onWorkspaceContextMenu($event, ws)"
         >
           <button class="chev" @click="toggleCollapse(ws.id)">
             <ChevronDown v-if="!isCollapsed(ws.id)" :size="13" />
@@ -597,9 +635,6 @@ function onSessionDrop(e: DragEvent, session: SessionState): void {
           <div class="ws-actions">
             <button class="icon-btn" title="新建对话" @click.stop="onNewSession(ws.id)">
               <Plus :size="12" />
-            </button>
-            <button class="icon-btn danger" title="移除工作区" @click.stop="onRemoveWorkspace(ws)">
-              <Trash2 :size="11" />
             </button>
           </div>
           <span
@@ -673,6 +708,23 @@ function onSessionDrop(e: DragEvent, session: SessionState): void {
           </button>
         </div>
       </div>
+    </div>
+
+    <div
+      v-if="contextMenu"
+      class="context-menu"
+      :style="{ left: `${contextMenu.x}px`, top: `${contextMenu.y}px` }"
+      @mousedown.stop
+      @contextmenu.prevent
+    >
+      <button class="context-item" @click="onContextOpenFolder">
+        <FolderOpen :size="13" :stroke-width="1.8" />
+        <span>打开所在文件夹</span>
+      </button>
+      <button class="context-item danger" @click="onContextRemoveWorkspace">
+        <Trash2 :size="13" :stroke-width="1.8" />
+        <span>删除</span>
+      </button>
     </div>
 
     <div class="sidebar-footer">
@@ -1371,6 +1423,44 @@ function onSessionDrop(e: DragEvent, session: SessionState): void {
 
 .show-more:hover {
   color: var(--text);
+}
+
+/* 工作区右键菜单 */
+.context-menu {
+  position: fixed;
+  z-index: 100;
+  min-width: 156px;
+  padding: 4px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  border-radius: 9px;
+  box-shadow: var(--shadow-pop);
+}
+
+.context-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 6px;
+  font-size: 12.5px;
+  color: var(--text);
+  text-align: left;
+  transition: background 0.1s;
+}
+
+.context-item:hover {
+  background: var(--bg-hover);
+}
+
+.context-item.danger {
+  color: var(--danger);
+}
+
+.context-item.danger:hover {
+  background: var(--danger-soft);
 }
 
 /* 底部状态 */

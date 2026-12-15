@@ -199,6 +199,15 @@ export function setTheme(source: ThemeSource): void {
   void window.api.setTheme(source).catch(() => {})
 }
 
+export async function openFolder(target: string | undefined): Promise<void> {
+  if (!target) return
+  try {
+    await window.api.openPath(target)
+  } catch (err) {
+    showToast(cleanErrorMessage(err))
+  }
+}
+
 export function showToast(message: string): void {
   state.toast = message
   if (toastTimer) clearTimeout(toastTimer)

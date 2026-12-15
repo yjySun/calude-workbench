@@ -8,6 +8,7 @@ import {
   activeWorkspace,
   loadSession,
   loadWorkspaceFiles,
+  openFolder,
   state
 } from '../store'
 import MessageItem from './MessageItem.vue'
@@ -118,8 +119,19 @@ function useExample(text: string): void {
   <div class="chat-view">
     <header v-if="activeSession" class="chat-header">
       <div class="header-title">
-        <Folder :size="15" class="header-folder" />
-        <span class="header-ws">{{ activeWorkspace?.name ?? '工作区' }}</span>
+        <button
+          v-if="activeWorkspace"
+          class="header-workspace"
+          :title="`打开所在文件夹\n${activeWorkspace.path}`"
+          @click="openFolder(activeWorkspace.path)"
+        >
+          <Folder :size="15" class="header-folder" />
+          <span class="header-ws">{{ activeWorkspace.name ?? '工作区' }}</span>
+        </button>
+        <template v-else>
+          <Folder :size="15" class="header-folder" />
+          <span class="header-ws">工作区</span>
+        </template>
         <BranchSwitcher v-if="activeWorkspace" :workspace-id="activeWorkspace.id" />
         <span class="header-sep">/</span>
         <span class="header-session">{{ activeSession.title }}</span>
@@ -171,7 +183,11 @@ function useExample(text: string): void {
         <h2>开始新的对话</h2>
         <p>
           Claude 会在工作区
-          <code class="welcome-path">{{ activeWorkspace?.path }}</code>
+          <button
+            class="welcome-path"
+            :title="`打开所在文件夹\n${activeWorkspace?.path}`"
+            @click="openFolder(activeWorkspace?.path)"
+          >{{ activeWorkspace?.path }}</button>
           中运行工具与命令。
         </p>
         <div class="chips">
@@ -229,6 +245,21 @@ function useExample(text: string): void {
   gap: 7px;
   min-width: 0;
   font-size: 13px;
+}
+
+.header-workspace {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 3px 6px;
+  margin-left: -6px;
+  border-radius: 6px;
+  -webkit-app-region: no-drag;
+  transition: background 0.12s;
+}
+
+.header-workspace:hover {
+  background: var(--bg-hover);
 }
 
 .header-folder {
@@ -415,6 +446,14 @@ function useExample(text: string): void {
   padding: 1px 5px;
   border-radius: 4px;
   word-break: break-all;
+  color: inherit;
+  transition: background 0.12s, color 0.12s;
+}
+
+.welcome-path:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+  text-decoration: underline;
 }
 
 .chips {
