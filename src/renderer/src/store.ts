@@ -1,6 +1,7 @@
 import { computed, reactive } from 'vue'
 import type {
   ChatMessage,
+  GitStatus,
   ImageAttachment,
   ModelOption,
   PermissionDecision,
@@ -46,6 +47,8 @@ interface AppState {
   unread: Record<string, boolean>
   files: Record<string, string[]>
   filesLoading: Record<string, boolean>
+  git: Record<string, GitStatus>
+  gitLoading: Record<string, boolean>
 }
 
 export const state = reactive<AppState>({
@@ -75,7 +78,9 @@ export const state = reactive<AppState>({
   modelsLoading: false,
   unread: {},
   files: {},
-  filesLoading: {}
+  filesLoading: {},
+  git: {},
+  gitLoading: {}
 })
 
 let toastTimer: ReturnType<typeof setTimeout> | null = null
@@ -322,6 +327,7 @@ export async function initApp(): Promise<void> {
   }
   state.ready = true
   void loadModels()
+  for (const ws of state.workspaces) void loadGitStatus(ws.id)
   const preferred = data.lastActiveSessionId && state.sessions[data.lastActiveSessionId]
     ? data.lastActiveSessionId
     : mostRecentSession()?.id ?? null
@@ -406,6 +412,7 @@ export async function addWorkspace(path?: string): Promise<Workspace | null> {
     }
     if (workspace) {
       state.collapsed[workspace.id] = false
+      void loadGitStatus(workspace.id)
     }
     return workspace
   } catch (err) {
@@ -583,6 +590,39 @@ export async function loadWorkspaceFiles(workspaceId: string, force = false): Pr
     if (!state.files[workspaceId]) state.files[workspaceId] = []
   } finally {
     state.filesLoading[workspaceId] = false
+  }
+}
+
+const gitPendingRefresh = new Set<string>()
+
+export async function loadGitStatus(workspaceId: string, force = false): Promise<void> {
+  if (!workspaceId) return
+  if (state.gitLoading[workspaceId]) {
+    if (force) gitPendingRefresh.add(workspaceId)
+    return
+  }
+  if (!force && state.git[workspaceId]) return
+  state.gitLoading[workspaceId] = true
+  try {
+    const status = await window.api.getGitStatus(workspaceId)
+    if (status) state.git[workspaceId] = status
+  } catch (err) {
+    console.warn('[git] 读取分支状态失败', err)
+  } finally {
+    state.gitLoading[workspaceId] = false
+    if (gitPendingRefresh.delete(workspaceId)) void loadGitStatus(workspaceId, true)
+  }
+}
+
+export async function checkoutBranch(workspaceId: string, branch: string): Promise<boolean> {
+  try {
+    await window.api.checkoutBranch(workspaceId, branch)
+    await loadGitStatus(workspaceId, true)
+    showToast(`已切换到分支 ${branch}`)
+    return true
+  } catch (err) {
+    showToast(`切换分支失败：${cleanErrorMessage(err)}`)
+    return false
   }
 }
 

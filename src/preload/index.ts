@@ -37,6 +37,9 @@ const api: ElectronApi = {
   openExternal: (url: string) => ipcRenderer.invoke('shell:openExternal', { url }),
   revealPath: (target: string) => ipcRenderer.invoke('shell:revealPath', { path: target }),
   copyText: (text: string) => ipcRenderer.invoke('clipboard:write', { text }),
+  getGitStatus: (workspaceId: string) => ipcRenderer.invoke('git:status', workspaceId),
+  checkoutBranch: (workspaceId: string, branch: string) =>
+    ipcRenderer.invoke('git:checkout', { workspaceId, branch }),
   setTheme: (source: import('@shared/types').ThemeSource) =>
     ipcRenderer.invoke('app:setTheme', source),
   notify: (payload: { sessionId: string; title: string; body: string }) =>

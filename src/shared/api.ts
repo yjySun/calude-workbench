@@ -39,6 +39,8 @@ export interface ElectronApi {
   openExternal(url: string): Promise<void>
   revealPath(target: string): Promise<void>
   copyText(text: string): Promise<void>
+  getGitStatus(workspaceId: string): Promise<import('./types').GitStatus>
+  checkoutBranch(workspaceId: string, branch: string): Promise<void>
   setTheme(source: import('./types').ThemeSource): Promise<void>
   notify(payload: { sessionId: string; title: string; body: string }): Promise<void>
   listSkills(workspaceId: string): Promise<SlashCommandInfo[]>

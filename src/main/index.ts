@@ -9,6 +9,7 @@ import { query } from '@anthropic-ai/claude-agent-sdk'
 import { buildClaudeEnv, SessionRuntime } from './claude'
 import { Store } from './store'
 import type {
+  GitStatus,
   ImageAttachment,
   InitData,
   MessagesUpdate,
@@ -256,6 +257,83 @@ function getWorkspaceFiles(workspacePath: string): Promise<string[]> {
     })
   filesInflight.set(workspacePath, task)
   return task
+}
+
+async function readGitStatus(workspacePath: string): Promise<GitStatus> {
+  const notGit: GitStatus = { isGit: false, current: null, branches: [] }
+  if (!fs.existsSync(workspacePath)) return notGit
+  const runGit = async (args: string[]): Promise<string> => {
+    const { stdout } = await execFileAsync('git', ['-C', workspacePath, ...args], {
+      encoding: 'utf8',
+      timeout: 5000,
+      env: { ...process.env, GIT_TERMINAL_PROMPT: '0' }
+    })
+    return stdout.trim()
+  }
+  try {
+    const inside = await runGit(['rev-parse', '--is-inside-work-tree'])
+    if (inside !== 'true') return notGit
+  } catch {
+    return notGit
+  }
+
+  let current: string | null = null
+  let detachedSha: string | undefined
+  try {
+    const head = await runGit(['rev-parse', '--abbrev-ref', 'HEAD'])
+    if (head === 'HEAD') {
+      try {
+        detachedSha = await runGit(['rev-parse', '--short', 'HEAD'])
+      } catch {
+        detachedSha = undefined
+      }
+    } else {
+      current = head
+    }
+  } catch {
+    // 仓库尚无提交等场景，忽略
+  }
+
+  let branches: string[] = []
+  try {
+    const output = await runGit([
+      'for-each-ref',
+      '--sort=-committerdate',
+      '--format=%(refname:short)',
+      'refs/heads'
+    ])
+    branches = output ? output.split('\n').filter(Boolean) : []
+  } catch {
+    branches = []
+  }
+  if (current && !branches.includes(current)) branches.unshift(current)
+
+  return { isGit: true, current, detachedSha, branches }
+}
+
+async function checkoutWorkspaceBranch(workspacePath: string, branch: string): Promise<void> {
+  if (!branch || branch.startsWith('-')) throw new Error('无效的分支名')
+  const status = await readGitStatus(workspacePath)
+  if (!status.isGit) throw new Error('该目录不是 git 仓库')
+  if (!status.branches.includes(branch)) throw new Error(`分支不存在：${branch}`)
+  try {
+    await execFileAsync('git', ['-C', workspacePath, 'checkout', branch], {
+      encoding: 'utf8',
+      timeout: 15_000,
+      env: { ...process.env, GIT_TERMINAL_PROMPT: '0' }
+    })
+  } catch (err) {
+    const raw = err as { stderr?: string; message?: string }
+    const detail = (raw.stderr || raw.message || '').toString().trim()
+    const lines = detail.split('\n').filter(Boolean).slice(0, 3).join('\n')
+    throw new Error(lines || `切换到分支 ${branch} 失败`)
+  }
+}
+
+function getWorkspacePath(workspaceId: string): string {
+  const workspace = store.getIndex().workspaces.find((w) => w.id === workspaceId)
+  if (!workspace) throw new Error('工作区不存在')
+  return workspace.path
 }
 
 function normalizeCommands(raw: unknown[]): SlashCommandInfo[] {
@@ -648,6 +726,18 @@ function registerIpc(): void {
 
   ipcMain.handle('clipboard:write', ({ }, payload: { text: string }) => {
     clipboard.writeText(payload.text)
+  })
+
+  ipcMain.handle('git:status', ({ }, workspaceId: string): Promise<GitStatus> => {
+    try {
+      return readGitStatus(getWorkspacePath(workspaceId))
+    } catch {
+      return Promise.resolve({ isGit: false, current: null, branches: [] })
+    }
+  })
+
+  ipcMain.handle('git:checkout', ({ }, payload: { workspaceId: string; branch: string }) => {
+    return checkoutWorkspaceBranch(getWorkspacePath(payload.workspaceId), payload.branch)
   })
 
   ipcMain.handle('app:notify', ({ }, payload: { sessionId: string; title: string; body: string }) => {

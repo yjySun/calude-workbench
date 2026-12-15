@@ -99,6 +99,18 @@ export interface UsageEntry {
   tokens: number
 }
 
+/** 工作区目录的 git 分支信息 */
+export interface GitStatus {
+  /** 目录是否位于 git 仓库内 */
+  isGit: boolean
+  /** 当前分支名；detached HEAD 时为 null */
+  current: string | null
+  /** detached HEAD 时的短 commit id */
+  detachedSha?: string
+  /** 本地分支列表（按最近提交时间排序） */
+  branches: string[]
+}
+
 export interface SessionState extends SessionMeta {
   running: boolean
   error?: string

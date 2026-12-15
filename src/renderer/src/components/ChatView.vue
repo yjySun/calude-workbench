@@ -12,6 +12,7 @@ import {
 import MessageItem from './MessageItem.vue'
 import Composer from './Composer.vue'
 import QuestionPanel from './QuestionPanel.vue'
+import BranchSwitcher from './BranchSwitcher.vue'
 
 const scroller = ref<HTMLDivElement | null>(null)
 let stickToBottom = true
@@ -109,6 +110,7 @@ function useExample(text: string): void {
       <div class="header-title">
         <Folder :size="15" class="header-folder" />
         <span class="header-ws">{{ activeWorkspace?.name ?? '工作区' }}</span>
+        <BranchSwitcher v-if="activeWorkspace" :workspace-id="activeWorkspace.id" />
         <span class="header-sep">/</span>
         <span class="header-session">{{ activeSession.title }}</span>
       </div>
@@ -225,6 +227,7 @@ function useExample(text: string): void {
 }
 
 .header-ws {
+  flex-shrink: 0;
   color: var(--text-secondary);
   font-weight: 600;
   white-space: nowrap;
