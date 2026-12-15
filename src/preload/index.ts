@@ -32,6 +32,7 @@ const api: ElectronApi = {
   copyText: (text: string) => ipcRenderer.invoke('clipboard:write', { text }),
   setTheme: (source: import('@shared/types').ThemeSource) =>
     ipcRenderer.invoke('app:setTheme', source),
+  listSkills: (workspaceId: string) => ipcRenderer.invoke('skills:list', workspaceId),
   onSessionState: (cb) => subscribe('session:state', cb),
   onSessionMessages: (cb) => subscribe('session:messages', cb),
   onSessionDeleted: (cb) => subscribe('session:deleted', cb),

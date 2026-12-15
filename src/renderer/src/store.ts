@@ -5,6 +5,7 @@ import type {
   PermissionMode,
   PermissionRequest,
   SessionState,
+  SlashCommandInfo,
   ThemeSource,
   UsageEntry,
   Workspace
@@ -29,6 +30,8 @@ interface AppState {
   resolvedTheme: 'light' | 'dark'
   toast: string | null
   usage: UsageEntry[]
+  skills: Record<string, SlashCommandInfo[]>
+  skillsLoading: Record<string, boolean>
 }
 
 export const state = reactive<AppState>({
@@ -49,7 +52,9 @@ export const state = reactive<AppState>({
   theme: 'system',
   resolvedTheme: 'light',
   toast: null,
-  usage: []
+  usage: [],
+  skills: {},
+  skillsLoading: {}
 })
 
 let toastTimer: ReturnType<typeof setTimeout> | null = null
@@ -357,6 +362,21 @@ export async function respondPermission(decision: PermissionDecision): Promise<v
     await window.api.respondPermission(decision)
   } catch (err) {
     showToast(cleanErrorMessage(err))
+  }
+}
+
+export async function loadSkills(workspaceId: string, force = false): Promise<void> {
+  if (!workspaceId || state.skillsLoading[workspaceId]) return
+  if (!force && state.skills[workspaceId]) return
+  state.skillsLoading[workspaceId] = true
+  try {
+    const list = await window.api.listSkills(workspaceId)
+    state.skills[workspaceId] = Array.isArray(list) ? list : []
+  } catch (err) {
+    console.warn('[skills] 加载技能列表失败', err)
+    if (!state.skills[workspaceId]) state.skills[workspaceId] = []
+  } finally {
+    state.skillsLoading[workspaceId] = false
   }
 }
 

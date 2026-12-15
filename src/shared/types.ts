@@ -117,6 +117,17 @@ export interface PermissionDecision {
   message?: string
 }
 
+/** 输入框 / 菜单里可选的技能或斜杠命令 */
+export interface SlashCommandInfo {
+  name: string
+  description: string
+  argumentHint: string
+  aliases?: string[]
+  builtin?: boolean
+  /** 来源（user / project / plugin 等），内置命令为空 */
+  source?: string
+}
+
 export interface SendMessagePayload {
   sessionId: string
   text: string

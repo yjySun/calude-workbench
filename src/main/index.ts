@@ -4,7 +4,8 @@ import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { SessionRuntime } from './claude'
+import { query } from '@anthropic-ai/claude-agent-sdk'
+import { buildClaudeEnv, SessionRuntime } from './claude'
 import { Store } from './store'
 import type {
   InitData,
@@ -15,6 +16,7 @@ import type {
   SessionMeta,
   SessionPatch,
   SessionState,
+  SlashCommandInfo,
   ThemeSource,
   Workspace
 } from '@shared/types'
@@ -138,6 +140,106 @@ function closeRuntime(sessionId: string): void {
     runtime.close()
     runtimes.delete(sessionId)
   }
+}
+
+const SKILLS_TTL_MS = 30_000
+const SKILLS_TIMEOUT_MS = 15_000
+const skillsCache = new Map<string, { at: number; commands: SlashCommandInfo[] }>()
+const skillsInflight = new Map<string, Promise<SlashCommandInfo[]>>()
+
+function normalizeCommands(raw: unknown[]): SlashCommandInfo[] {
+  const byName = new Map<string, SlashCommandInfo>()
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue
+    const r = item as Record<string, unknown>
+    if (typeof r.name !== 'string' || !r.name) continue
+
+    const ending = typeof r.descriptionEnding === 'string' ? r.descriptionEnding : ''
+    let description = typeof r.description === 'string' ? r.description : ''
+    let source: string | undefined
+    if (ending) {
+      if (description.endsWith(ending)) description = description.slice(0, -ending.length)
+      source = ending.trim().replace(/^\(|\)$/g, '') || undefined
+    }
+    // 内置命令往往带更简洁的菜单描述
+    const menuDescription =
+      typeof r.menuDescription === 'string' ? r.menuDescription.trim() : ''
+    if (menuDescription) description = menuDescription
+
+    const aliases = Array.isArray(r.aliases)
+      ? r.aliases.filter((a): a is string => typeof a === 'string' && a.length > 0)
+      : undefined
+
+    if (byName.has(r.name)) continue
+    byName.set(r.name, {
+      name: r.name,
+      description: description.trim(),
+      argumentHint: typeof r.argumentHint === 'string' ? r.argumentHint : '',
+      aliases: aliases && aliases.length > 0 ? aliases : undefined,
+      builtin: Boolean(r.builtin),
+      source
+    })
+  }
+  return [...byName.values()].sort(
+    (a, b) => Number(Boolean(a.builtin)) - Number(Boolean(b.builtin)) || a.name.localeCompare(b.name)
+  )
+}
+
+async function fetchWorkspaceCommands(workspacePath: string): Promise<SlashCommandInfo[]> {
+  if (!claudePath) return []
+  const abortController = new AbortController()
+  let timer: NodeJS.Timeout | undefined
+  try {
+    const q = query({
+      prompt: (async function* (): AsyncGenerator<never> {
+        await new Promise<void>(() => {})
+      })(),
+      options: {
+        cwd: workspacePath,
+        pathToClaudeCodeExecutable: claudePath,
+        permissionMode: 'default',
+        includePartialMessages: false,
+        settingSources: ['user', 'project', 'local'],
+        abortController,
+        env: buildClaudeEnv(),
+        stderr: () => {}
+      }
+    })
+    const commands = await Promise.race([
+      q.supportedCommands(),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('获取技能列表超时')), SKILLS_TIMEOUT_MS)
+      })
+    ])
+    return normalizeCommands(commands as unknown[])
+  } finally {
+    if (timer) clearTimeout(timer)
+    abortController.abort()
+  }
+}
+
+function getWorkspaceCommands(workspacePath: string): Promise<SlashCommandInfo[]> {
+  const cached = skillsCache.get(workspacePath)
+  if (cached && Date.now() - cached.at < SKILLS_TTL_MS) {
+    return Promise.resolve(cached.commands)
+  }
+  const inflight = skillsInflight.get(workspacePath)
+  if (inflight) return inflight
+
+  const task = fetchWorkspaceCommands(workspacePath)
+    .then((commands) => {
+      skillsCache.set(workspacePath, { at: Date.now(), commands })
+      return commands
+    })
+    .catch((err) => {
+      console.warn('[skills] 加载技能列表失败', err)
+      return cached?.commands ?? []
+    })
+    .finally(() => {
+      skillsInflight.delete(workspacePath)
+    })
+  skillsInflight.set(workspacePath, task)
+  return task
 }
 
 function registerIpc(): void {
@@ -288,6 +390,12 @@ function registerIpc(): void {
     nativeTheme.themeSource = next
     const dark = next === 'dark' || (next === 'system' && nativeTheme.shouldUseDarkColors)
     mainWindow?.setBackgroundColor(dark ? '#1a1918' : '#f8f4ed')
+  })
+
+  ipcMain.handle('skills:list', ({ }, workspaceId: string): Promise<SlashCommandInfo[]> => {
+    const workspace = store.getIndex().workspaces.find((w) => w.id === workspaceId)
+    if (!workspace) return Promise.resolve([])
+    return getWorkspaceCommands(workspace.path)
   })
 }
 
