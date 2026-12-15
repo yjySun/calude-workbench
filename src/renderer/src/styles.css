@@ -374,6 +374,62 @@ button:disabled {
   overflow-x: visible;
 }
 
+.md .md-code-block {
+  margin: 8px 0 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--pre-bg);
+  overflow: hidden;
+}
+
+.md .md-code-block pre {
+  margin: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+}
+
+.md .md-code-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 8px 5px 12px;
+  border-bottom: 1px solid var(--border);
+}
+
+.md .md-code-lang {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-muted);
+  text-transform: lowercase;
+  user-select: none;
+}
+
+.md .md-code-copy {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 7px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-muted);
+  font-family: inherit;
+  font-size: 11px;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.md .md-code-copy:hover {
+  background: var(--bg-subtle);
+  color: var(--text);
+}
+
+.md .md-code-copy.copied {
+  color: var(--accent-strong);
+}
+
 .md blockquote {
   margin: 8px 0;
   padding: 2px 0 2px 12px;
