@@ -210,6 +210,10 @@ export class SessionRuntime {
           data: dataUrlToBase64(img.dataUrl)
         }
       })
+      // 与新版 Claude CLI 行为一致：同时保存到本地并附带路径提示，
+      // 便于在代理/模型不支持图片块时仍能通过工具读取原图
+      const localPath = saveImageToTempFile(img)
+      if (localPath) content.push({ type: 'text', text: `[Image: source: ${localPath}]` })
     }
 
     this.inputQueue.push({
@@ -984,6 +988,27 @@ function isSendableImage(img: unknown): img is ImageAttachment {
 function dataUrlToBase64(dataUrl: string): string {
   const idx = dataUrl.indexOf(',')
   return idx >= 0 ? dataUrl.slice(idx + 1) : dataUrl
+}
+
+const IMAGE_EXTENSIONS: Record<string, string> = {
+  'image/png': 'png',
+  'image/jpeg': 'jpg',
+  'image/gif': 'gif',
+  'image/webp': 'webp'
+}
+
+function saveImageToTempFile(img: ImageAttachment): string | null {
+  try {
+    const dir = path.join(os.tmpdir(), 'claude-workbench-images')
+    fs.mkdirSync(dir, { recursive: true })
+    const ext = IMAGE_EXTENSIONS[img.mediaType] ?? 'png'
+    const file = path.join(dir, `${randomUUID()}.${ext}`)
+    fs.writeFileSync(file, Buffer.from(dataUrlToBase64(img.dataUrl), 'base64'))
+    return file
+  } catch (err) {
+    console.warn('[claude] 保存图片到本地失败', err)
+    return null
+  }
 }
 
 function summarizeTitle(text: string): string {
