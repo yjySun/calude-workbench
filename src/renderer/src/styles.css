@@ -25,10 +25,10 @@
   --accent-border: rgba(208, 109, 69, 0.32);
   --on-accent: #fff8f3;
 
-  /* 技能 / 斜杠命令高亮（暖纸主题下的鼠尾草绿） */
-  --skill-strong: #5b7a4b;
-  --skill-soft: rgba(91, 122, 75, 0.13);
-  --skill-border: rgba(91, 122, 75, 0.32);
+  /* 技能 / 斜杠命令高亮（暖纸主题下的焦糖茶褐） */
+  --skill-strong: #82591f;
+  --skill-soft: rgba(130, 89, 31, 0.14);
+  --skill-border: rgba(130, 89, 31, 0.34);
 
   --brand-ink: #6b4a3f;
   --folder: #86796b;
@@ -109,10 +109,10 @@
   --accent-border: rgba(217, 119, 87, 0.3);
   --on-accent: #fff8f4;
 
-  /* 技能 / 斜杠命令高亮（深色暖调下的鼠尾草绿） */
-  --skill-strong: #a9c79a;
-  --skill-soft: rgba(157, 190, 142, 0.15);
-  --skill-border: rgba(157, 190, 142, 0.34);
+  /* 技能 / 斜杠命令高亮（深色暖调下的焦糖茶褐） */
+  --skill-strong: #dea35c;
+  --skill-soft: rgba(222, 163, 92, 0.16);
+  --skill-border: rgba(222, 163, 92, 0.34);
 
   --brand-ink: #e9c4b1;
   --folder: #c8a27e;
