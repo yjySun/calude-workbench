@@ -224,6 +224,12 @@ button:disabled {
   background-clip: content-box;
 }
 
+/* 对话内搜索命中文字高亮（CSS Custom Highlight API） */
+::highlight(chat-search) {
+  background-color: rgba(217, 119, 87, 0.32);
+  color: inherit;
+}
+
 .app-shell {
   display: flex;
   height: 100vh;

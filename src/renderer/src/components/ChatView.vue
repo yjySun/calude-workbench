@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue'
-import { AlertTriangle, Folder, Loader2, Sparkles, X } from 'lucide-vue-next'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { AlertTriangle, Folder, Loader2, Search, Sparkles, X } from 'lucide-vue-next'
 import {
   activeMessages,
   activeRunning,
@@ -13,6 +13,7 @@ import {
 } from '../store'
 import MessageItem from './MessageItem.vue'
 import MessageRail from './MessageRail.vue'
+import ChatSearch from './ChatSearch.vue'
 import Composer from './Composer.vue'
 import QuestionPanel from './QuestionPanel.vue'
 import BranchSwitcher from './BranchSwitcher.vue'
@@ -85,6 +86,7 @@ watch(
   () => state.activeSessionId,
   (id) => {
     stickToBottom = true
+    closeSearch()
     if (id) void loadSession(id)
     void nextTick(scrollToBottom)
   }
@@ -108,6 +110,121 @@ function onJump(): void {
   // 从右侧导航条跳转到历史消息时，暂停自动吸底，避免流式输出把视图拽回底部
   stickToBottom = false
 }
+
+// ---- 对话内容搜索 ----
+const searchOpen = ref(false)
+let flashTimer: ReturnType<typeof setTimeout> | null = null
+let flashEl: HTMLElement | null = null
+let searchHighlightValue: unknown = null
+
+function openSearch(): void {
+  if (!activeSession.value) return
+  searchOpen.value = true
+}
+
+function clearSearchTextHighlight(): void {
+  const highlights = (globalThis.CSS as unknown as { highlights?: { delete(name: string): void } })
+    ?.highlights
+  highlights?.delete('chat-search')
+  searchHighlightValue = null
+}
+
+function closeSearch(): void {
+  searchOpen.value = false
+  clearSearchTextHighlight()
+}
+
+function applySearchTextHighlight(el: HTMLElement, query: string): void {
+  clearSearchTextHighlight()
+  const HighlightCtor = (
+    window as unknown as { Highlight?: new (...ranges: Range[]) => unknown }
+  ).Highlight
+  const highlights = (
+    globalThis.CSS as unknown as {
+      highlights?: { set(name: string, value: unknown): void }
+    }
+  )?.highlights
+  if (!HighlightCtor || !highlights) return
+  const tokens = query
+    .trim()
+    .toLowerCase()
+    .split(/\s+/)
+    .filter(Boolean)
+  if (tokens.length === 0) return
+
+  const ranges: Range[] = []
+  const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
+  let node: Node | null
+  while ((node = walker.nextNode())) {
+    const value = node.nodeValue ?? ''
+    if (!value.trim()) continue
+    const lower = value.toLowerCase()
+    if (lower.length !== value.length) continue
+    for (const token of tokens) {
+      let from = 0
+      while (ranges.length < 400) {
+        const idx = lower.indexOf(token, from)
+        if (idx < 0) break
+        const range = document.createRange()
+        range.setStart(node, idx)
+        range.setEnd(node, idx + token.length)
+        ranges.push(range)
+        from = idx + token.length
+      }
+    }
+  }
+  if (ranges.length === 0) return
+  searchHighlightValue = new HighlightCtor(...ranges)
+  highlights.set('chat-search', searchHighlightValue)
+}
+
+function flashMessage(el: HTMLElement): void {
+  if (flashEl) flashEl.classList.remove('search-flash')
+  if (flashTimer) clearTimeout(flashTimer)
+  // 同一元素重复定位时强制重新触发动画
+  void el.offsetWidth
+  el.classList.add('search-flash')
+  flashEl = el
+  flashTimer = setTimeout(() => {
+    el.classList.remove('search-flash')
+    flashEl = null
+    flashTimer = null
+  }, 1200)
+}
+
+function onSearchSelect(payload: { messageId: string; query: string }): void {
+  const sc = scroller.value
+  if (!sc) return
+  const el = sc.querySelector<HTMLElement>(
+    `[data-message-id="${CSS.escape(payload.messageId)}"]`
+  )
+  if (!el) return
+  const elTop = el.getBoundingClientRect().top - sc.getBoundingClientRect().top + sc.scrollTop
+  stickToBottom = false
+  sc.scrollTo({ top: Math.max(0, elTop - 16), behavior: 'smooth' })
+  flashMessage(el)
+  applySearchTextHighlight(el, payload.query)
+}
+
+function onGlobalKeydown(e: KeyboardEvent): void {
+  if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'f') {
+    if (!activeSession.value) return
+    e.preventDefault()
+    searchOpen.value = true
+  } else if (e.key === 'Escape' && searchOpen.value) {
+    closeSearch()
+  }
+}
+
+onMounted(() => {
+  window.addEventListener('keydown', onGlobalKeydown)
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onGlobalKeydown)
+  if (flashTimer) clearTimeout(flashTimer)
+  clearSearchTextHighlight()
+})
 
 function dismissError(): void {
   const id = state.activeSessionId
@@ -144,6 +261,14 @@ function useExample(text: string): void {
       </div>
 
       <div class="header-controls">
+        <button
+          v-if="activeSession && messageList.length > 0"
+          class="header-icon-btn"
+          title="搜索对话内容（⌘F）"
+          @click="openSearch"
+        >
+          <Search :size="15" />
+        </button>
         <span v-if="activeRunning" class="running-pill">
           <Loader2 :size="12" class="spin" />
           运行中
@@ -221,6 +346,12 @@ function useExample(text: string): void {
           </div>
         </div>
         <MessageRail :scroller="scroller" :messages="messageList" @jump="onJump" />
+        <ChatSearch
+          v-if="searchOpen"
+          :messages="messageList"
+          @select="onSearchSelect"
+          @close="closeSearch"
+        />
       </div>
 
       <Composer @sent="onSent" />
@@ -301,6 +432,22 @@ function useExample(text: string): void {
   gap: 8px;
   flex-shrink: 0;
   -webkit-app-region: no-drag;
+}
+
+.header-icon-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-muted);
+  transition: background 0.12s, color 0.12s;
+}
+
+.header-icon-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text);
 }
 
 .running-pill {
@@ -508,6 +655,23 @@ function useExample(text: string): void {
 .messages-inner {
   max-width: 880px;
   margin: 0 auto;
+}
+
+.messages-scroll :deep(.search-flash) {
+  border-radius: 12px;
+  animation: search-flash 1.2s ease-out;
+}
+
+@keyframes search-flash {
+  0% {
+    background-color: var(--accent-soft);
+  }
+  60% {
+    background-color: var(--accent-soft);
+  }
+  100% {
+    background-color: transparent;
+  }
 }
 
 .spin {
