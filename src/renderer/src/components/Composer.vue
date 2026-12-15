@@ -1,18 +1,44 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { ArrowUp, Folder, Square } from 'lucide-vue-next'
-import type { SlashCommandInfo } from '@shared/types'
+import { ArrowUp, ChevronDown, Folder, Square } from 'lucide-vue-next'
+import type { PermissionMode, SlashCommandInfo } from '@shared/types'
 import {
   activeRunning,
+  activeSession,
   activeWorkspace,
   loadSkills,
   loadWorkspaceFiles,
   sendMessage,
+  setModel,
+  setPermissionMode,
   state,
   stopSession
 } from '../store'
 
 const emit = defineEmits<{ (e: 'sent'): void }>()
+
+const models = [
+  { value: '', label: '默认模型' },
+  { value: 'opus', label: 'Opus' },
+  { value: 'sonnet', label: 'Sonnet' },
+  { value: 'haiku', label: 'Haiku' }
+]
+
+const permissionModes: Array<{ value: PermissionMode; label: string }> = [
+  { value: 'default', label: '标准模式' },
+  { value: 'acceptEdits', label: '自动接受编辑' },
+  { value: 'plan', label: '计划模式' }
+]
+
+function onModelChange(event: Event): void {
+  const value = (event.target as HTMLSelectElement).value
+  void setModel(value)
+}
+
+function onPermissionModeChange(event: Event): void {
+  const value = (event.target as HTMLSelectElement).value as PermissionMode
+  void setPermissionMode(value)
+}
 
 const textareaRef = ref<HTMLTextAreaElement | null>(null)
 const mirrorRef = ref<HTMLElement | null>(null)
@@ -511,24 +537,52 @@ onBeforeUnmount(() => {
           @keydown="onKeydown"
         ></textarea>
       </div>
-      <div class="composer-actions">
-        <button
-          v-if="activeRunning"
-          class="action-btn stop"
-          title="停止当前任务"
-          @click="stop"
-        >
-          <Square :size="14" fill="currentColor" />
-        </button>
-        <button
-          v-else
-          class="action-btn send"
-          :disabled="!canSend"
-          title="发送 (Enter)"
-          @click="submit"
-        >
-          <ArrowUp :size="16" />
-        </button>
+      <div class="composer-toolbar">
+        <div class="toolbar-left">
+          <div class="select-wrap" title="切换模型（对后续消息生效）">
+            <select
+              class="toolbar-select"
+              :value="activeSession?.model ?? ''"
+              @change="onModelChange"
+            >
+              <option v-for="m in models" :key="m.value" :value="m.value">{{ m.label }}</option>
+            </select>
+            <ChevronDown :size="13" class="select-chevron" />
+          </div>
+        </div>
+        <div class="toolbar-right">
+          <div class="select-wrap" title="工具调用权限模式">
+            <select
+              class="toolbar-select"
+              :value="activeSession?.permissionMode"
+              @change="onPermissionModeChange"
+            >
+              <option v-for="mode in permissionModes" :key="mode.value" :value="mode.value">
+                {{ mode.label }}
+              </option>
+            </select>
+            <ChevronDown :size="13" class="select-chevron" />
+          </div>
+          <div class="composer-actions">
+            <button
+              v-if="activeRunning"
+              class="action-btn stop"
+              title="停止当前任务"
+              @click="stop"
+            >
+              <Square :size="14" fill="currentColor" />
+            </button>
+            <button
+              v-else
+              class="action-btn send"
+              :disabled="!canSend"
+              title="发送 (Enter)"
+              @click="submit"
+            >
+              <ArrowUp :size="16" />
+            </button>
+          </div>
+        </div>
       </div>
     </div>
     <div class="composer-footer">
@@ -692,9 +746,9 @@ onBeforeUnmount(() => {
   max-width: 880px;
   margin: 0 auto;
   display: flex;
-  align-items: flex-end;
-  gap: 8px;
-  padding: 10px 10px 10px 16px;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 10px 8px 16px;
   background: var(--bg-elevated);
   border: 1px solid var(--border-strong);
   border-radius: 16px;
@@ -708,7 +762,7 @@ onBeforeUnmount(() => {
 
 .composer-input-wrap {
   position: relative;
-  flex: 1;
+  width: 100%;
   min-width: 0;
 }
 
@@ -774,11 +828,72 @@ onBeforeUnmount(() => {
   -webkit-text-fill-color: transparent;
 }
 
+.composer-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 32px;
+}
+
+.toolbar-left,
+.toolbar-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.select-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.toolbar-select {
+  appearance: none;
+  -webkit-appearance: none;
+  background: transparent;
+  border: none;
+  border-radius: 8px;
+  color: var(--text-muted);
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 1;
+  padding: 6px 24px 6px 8px;
+  max-width: 100%;
+  cursor: pointer;
+  outline: none;
+  transition: background 0.12s, color 0.12s;
+}
+
+.toolbar-select:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.toolbar-select:focus-visible {
+  box-shadow: 0 0 0 1px var(--accent-ring);
+  color: var(--text);
+}
+
+.toolbar-select option {
+  background: var(--bg-elevated);
+  color: var(--text);
+}
+
+.select-chevron {
+  position: absolute;
+  right: 7px;
+  pointer-events: none;
+  color: var(--text-muted);
+}
+
 .composer-actions {
   display: flex;
   align-items: center;
   gap: 6px;
-  padding-bottom: 1px;
   flex-shrink: 0;
 }
 

@@ -1,22 +1,12 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
-import {
-  AlertTriangle,
-  ChevronDown,
-  Folder,
-  Loader2,
-  Sparkles,
-  X
-} from 'lucide-vue-next'
-import type { PermissionMode } from '@shared/types'
+import { AlertTriangle, Folder, Loader2, Sparkles, X } from 'lucide-vue-next'
 import {
   activeMessages,
   activeRunning,
   activeSession,
   activeWorkspace,
   loadSession,
-  setModel,
-  setPermissionMode,
   state
 } from '../store'
 import MessageItem from './MessageItem.vue'
@@ -24,19 +14,6 @@ import Composer from './Composer.vue'
 
 const scroller = ref<HTMLDivElement | null>(null)
 let stickToBottom = true
-
-const models = [
-  { value: '', label: '默认模型' },
-  { value: 'opus', label: 'Opus' },
-  { value: 'sonnet', label: 'Sonnet' },
-  { value: 'haiku', label: 'Haiku' }
-]
-
-const permissionModes: Array<{ value: PermissionMode; label: string }> = [
-  { value: 'default', label: '标准模式' },
-  { value: 'acceptEdits', label: '自动接受编辑' },
-  { value: 'plan', label: '计划模式' }
-]
 
 const examples = [
   '介绍一下这个项目的结构和主要模块',
@@ -97,16 +74,6 @@ function onSent(): void {
   void nextTick(scrollToBottom)
 }
 
-function onModelChange(event: Event): void {
-  const value = (event.target as HTMLSelectElement).value
-  void setModel(value)
-}
-
-function onPermissionModeChange(event: Event): void {
-  const value = (event.target as HTMLSelectElement).value as PermissionMode
-  void setPermissionMode(value)
-}
-
 function dismissError(): void {
   const id = state.activeSessionId
   if (id && state.sessions[id]) state.sessions[id].error = undefined
@@ -134,24 +101,6 @@ function useExample(text: string): void {
           <Loader2 :size="12" class="spin" />
           运行中
         </span>
-        <div class="select-wrap" title="切换模型（对后续消息生效）">
-          <select class="header-select" :value="activeSession.model ?? ''" @change="onModelChange">
-            <option v-for="m in models" :key="m.value" :value="m.value">{{ m.label }}</option>
-          </select>
-          <ChevronDown :size="13" class="select-chevron" />
-        </div>
-        <div class="select-wrap" title="工具调用权限模式">
-          <select
-            class="header-select"
-            :value="activeSession.permissionMode"
-            @change="onPermissionModeChange"
-          >
-            <option v-for="mode in permissionModes" :key="mode.value" :value="mode.value">
-              {{ mode.label }}
-            </option>
-          </select>
-          <ChevronDown :size="13" class="select-chevron" />
-        </div>
       </div>
     </header>
 
@@ -287,48 +236,6 @@ function useExample(text: string): void {
   background: var(--accent-soft);
   padding: 3px 8px;
   border-radius: 999px;
-}
-
-.select-wrap {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-}
-
-.header-select {
-  appearance: none;
-  -webkit-appearance: none;
-  background: transparent;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  color: var(--text-secondary);
-  font-size: 12px;
-  padding: 5px 26px 5px 10px;
-  cursor: pointer;
-  outline: none;
-  transition: border-color 0.12s, color 0.12s, background 0.12s;
-}
-
-.header-select:hover {
-  border-color: var(--border-strong);
-  color: var(--text);
-  background: var(--bg-hover);
-}
-
-.header-select:focus {
-  border-color: var(--accent-ring);
-}
-
-.header-select option {
-  background: var(--bg-elevated);
-  color: var(--text);
-}
-
-.select-chevron {
-  position: absolute;
-  right: 8px;
-  pointer-events: none;
-  color: var(--text-muted);
 }
 
 .placeholder {
