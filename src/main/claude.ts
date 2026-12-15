@@ -15,6 +15,10 @@ import type {
   ChatMessage,
   PermissionMode,
   PermissionRequest,
+  QuestionAnswer,
+  QuestionItem,
+  QuestionOption,
+  QuestionRequest,
   SessionMeta,
   ThinkingBlock,
   ToolUseBlock,
@@ -27,6 +31,8 @@ export interface RuntimeCallbacks {
   onPersist(messages: ChatMessage[]): void
   onPermissionRequest(request: PermissionRequest): void
   onPermissionResolved(requestId: string): void
+  onQuestionRequest(request: QuestionRequest): void
+  onQuestionResolved(requestId: string): void
   onUsage(entry: UsageEntry): void
 }
 
@@ -64,6 +70,12 @@ interface PendingPermission {
   resolve: (result: PermissionResult) => void
 }
 
+interface PendingQuestion {
+  input: Record<string, unknown>
+  toolUseID?: string
+  resolve: (result: PermissionResult) => void
+}
+
 const MAX_TOOL_RESULT = 30000
 
 export class SessionRuntime {
@@ -84,6 +96,7 @@ export class SessionRuntime {
   private lastError: string | undefined
   private autoAllowedTools = new Set<string>()
   private pendingPermissions = new Map<string, PendingPermission>()
+  private pendingQuestions = new Map<string, PendingQuestion>()
 
   private blockOps = new Map<string, Map<number, ContentBlockOp>>()
   private dirty = new Map<string, ChatMessage>()
@@ -257,6 +270,38 @@ export class SessionRuntime {
       this.autoAllowedTools.add(pending.toolName)
     }
     pending.resolve({ behavior: 'allow', updatedInput: pending.input })
+  }
+
+  resolveQuestion(requestId: string, response: QuestionAnswer): void {
+    const pending = this.pendingQuestions.get(requestId)
+    if (!pending) return
+    this.pendingQuestions.delete(requestId)
+    this.callbacks.onQuestionResolved(requestId)
+
+    const answers: Record<string, string> = {}
+    if (!response.skipped) {
+      for (const [question, value] of Object.entries(response.answers ?? {})) {
+        if (typeof value === 'string' && value.trim()) answers[question] = value.trim()
+      }
+    }
+
+    if (pending.toolUseID) {
+      for (const message of this.messages) {
+        const tool = message.blocks.find(
+          (b): b is ToolUseBlock => b.type === 'tool_use' && b.id === pending.toolUseID
+        )
+        if (tool) {
+          tool.answers = { ...answers }
+          this.markDirty(message)
+          break
+        }
+      }
+    }
+
+    pending.resolve({
+      behavior: 'allow',
+      updatedInput: { ...pending.input, answers }
+    })
   }
 
   close(): void {
@@ -698,14 +743,12 @@ export class SessionRuntime {
       title?: string
       decisionReason?: string
       blockedPath?: string
+      toolUseID?: string
     }
   ): Promise<PermissionResult> {
     if (this.closed) return { behavior: 'deny', message: '会话已关闭' }
     if (toolName === 'AskUserQuestion') {
-      return {
-        behavior: 'deny',
-        message: '当前客户端不支持交互式问卷，请直接用文本向用户提问。'
-      }
+      return this.handleAskUserQuestion(input, opts)
     }
     if (this.autoAllowedTools.has(toolName)) {
       return { behavior: 'allow', updatedInput: input }
@@ -743,10 +786,54 @@ export class SessionRuntime {
     })
   }
 
+  private handleAskUserQuestion(
+    input: Record<string, unknown>,
+    opts: { signal: AbortSignal; toolUseID?: string }
+  ): Promise<PermissionResult> {
+    const questions = normalizeQuestions(input.questions)
+    if (questions.length === 0) {
+      return Promise.resolve({
+        behavior: 'deny',
+        message: '问卷内容无效，无法展示给用户。'
+      })
+    }
+    const requestId = randomUUID()
+    const request: QuestionRequest = {
+      requestId,
+      sessionId: this.sessionId,
+      questions,
+      createdAt: Date.now()
+    }
+    return new Promise<PermissionResult>((resolve) => {
+      this.pendingQuestions.set(requestId, { input, toolUseID: opts.toolUseID, resolve })
+      if (opts.signal.aborted) {
+        this.pendingQuestions.delete(requestId)
+        resolve({ behavior: 'deny', message: '操作已取消' })
+        return
+      }
+      opts.signal.addEventListener(
+        'abort',
+        () => {
+          if (this.pendingQuestions.delete(requestId)) {
+            this.callbacks.onQuestionResolved(requestId)
+            resolve({ behavior: 'deny', message: '操作已取消' })
+          }
+        },
+        { once: true }
+      )
+      this.callbacks.onQuestionRequest(request)
+    })
+  }
+
   private resolveAllPending(message: string): void {
     for (const [requestId, pending] of this.pendingPermissions) {
       this.pendingPermissions.delete(requestId)
       this.callbacks.onPermissionResolved(requestId)
+      pending.resolve({ behavior: 'deny', message })
+    }
+    for (const [requestId, pending] of this.pendingQuestions) {
+      this.pendingQuestions.delete(requestId)
+      this.callbacks.onQuestionResolved(requestId)
       pending.resolve({ behavior: 'deny', message })
     }
   }
@@ -825,6 +912,39 @@ function parseResultTokens(record: Record<string, unknown>): {
   }
 
   return { totalTokens, turnTokens }
+}
+
+function normalizeQuestions(raw: unknown): QuestionItem[] {
+  if (!Array.isArray(raw)) return []
+  const questions: QuestionItem[] = []
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue
+    const q = item as Record<string, unknown>
+    const question = typeof q.question === 'string' ? q.question : ''
+    if (!question.trim()) continue
+    const options: QuestionOption[] = []
+    if (Array.isArray(q.options)) {
+      for (const opt of q.options) {
+        if (!opt || typeof opt !== 'object') continue
+        const o = opt as Record<string, unknown>
+        const label = typeof o.label === 'string' ? o.label : ''
+        if (!label.trim()) continue
+        options.push({
+          label,
+          description: typeof o.description === 'string' ? o.description : '',
+          preview: typeof o.preview === 'string' && o.preview ? o.preview : undefined
+        })
+      }
+    }
+    if (options.length === 0) continue
+    questions.push({
+      question,
+      header: typeof q.header === 'string' && q.header ? q.header : `问题 ${questions.length + 1}`,
+      options,
+      multiSelect: q.multiSelect === true
+    })
+  }
+  return questions
 }
 
 function numOrZero(value: unknown): number {

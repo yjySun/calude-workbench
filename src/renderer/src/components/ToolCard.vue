@@ -7,6 +7,7 @@ import {
   FileText,
   Globe,
   Loader2,
+  MessageCircleQuestion,
   Search,
   ShieldAlert,
   Sparkles,
@@ -25,6 +26,7 @@ const icon = computed(() => {
   if (['Read', 'Write', 'Edit', 'MultiEdit', 'NotebookEdit'].includes(name)) return FileText
   if (['Glob', 'Grep'].includes(name)) return Search
   if (['WebFetch', 'WebSearch'].includes(name)) return Globe
+  if (name === 'AskUserQuestion') return MessageCircleQuestion
   return Sparkles
 })
 
@@ -44,7 +46,15 @@ const summaryText = computed<string>(() => {
     const todos = Array.isArray(input.todos) ? input.todos.length : 0
     return `${todos} 项待办`
   }
-  if (name === 'AskUserQuestion') return str(input.question)
+  if (name === 'AskUserQuestion') {
+    const questions = Array.isArray(input.questions) ? input.questions : []
+    const first = questions[0]
+    if (first && typeof first === 'object') {
+      const firstQuestion = (first as Record<string, unknown>).question
+      if (typeof firstQuestion === 'string') return firstQuestion
+    }
+    return str(input.question)
+  }
   const firstString = Object.values(input).find((v): v is string => typeof v === 'string')
   return firstString ?? ''
 })
@@ -60,6 +70,23 @@ const statusText = computed<string>(() => {
     case 'denied':
       return '已拒绝'
   }
+})
+
+const questionEntries = computed<Array<{ header: string; question: string }> | null>(() => {
+  if (props.block.name !== 'AskUserQuestion') return null
+  const raw = props.block.input?.questions
+  if (!Array.isArray(raw)) return null
+  const entries: Array<{ header: string; question: string }> = []
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue
+    const q = item as Record<string, unknown>
+    if (typeof q.question !== 'string' || !q.question) continue
+    entries.push({
+      header: typeof q.header === 'string' ? q.header : '',
+      question: q.question
+    })
+  }
+  return entries.length > 0 ? entries : null
 })
 
 const inputPretty = computed<string>(() => {
@@ -91,19 +118,48 @@ const inputPretty = computed<string>(() => {
     </button>
 
     <div v-if="expanded" class="tool-body">
-      <template v-if="inputPretty">
-        <div class="tool-label">参数</div>
-        <pre class="tool-pre">{{ inputPretty }}</pre>
+      <template v-if="questionEntries">
+        <div class="tool-label">问答</div>
+        <div class="qa-list">
+          <div v-for="(entry, i) in questionEntries" :key="i" class="qa-item">
+            <div class="qa-question">
+              <span v-if="entry.header" class="qa-chip">{{ entry.header }}</span>
+              <span>{{ entry.question }}</span>
+            </div>
+            <div
+              v-if="block.answers"
+              class="qa-answer"
+              :class="{ empty: !block.answers[entry.question] }"
+            >
+              {{ block.answers[entry.question] || '未回答' }}
+            </div>
+            <div v-else-if="block.status === 'running'" class="tool-running">
+              <Loader2 :size="13" class="spin" />
+              <span>等待回答…</span>
+            </div>
+            <div v-else class="qa-answer empty">未回答</div>
+          </div>
+        </div>
+        <template v-if="block.status === 'error' || block.status === 'denied'">
+          <div class="tool-label">结果</div>
+          <pre class="tool-pre result error">{{ block.result || '未回答问题' }}</pre>
+        </template>
       </template>
-      <div class="tool-label">结果</div>
-      <div v-if="block.status === 'running'" class="tool-running">
-        <Loader2 :size="13" class="spin" />
-        <span>正在执行…</span>
-      </div>
-      <pre v-else-if="block.result" class="tool-pre result" :class="{ error: block.status === 'error' }">{{
-        block.result
-      }}</pre>
-      <div v-else class="tool-empty">无输出</div>
+      <template v-else>
+        <template v-if="inputPretty">
+          <div class="tool-label">参数</div>
+          <pre class="tool-pre">{{ inputPretty }}</pre>
+        </template>
+        <div class="tool-label">结果</div>
+        <div v-if="block.status === 'running'" class="tool-running">
+          <Loader2 :size="13" class="spin" />
+          <span>正在执行…</span>
+        </div>
+        <pre v-else-if="block.result" class="tool-pre result" :class="{ error: block.status === 'error' }">{{
+          block.result
+        }}</pre>
+        <div v-else class="tool-empty">无输出</div>
+      </template>
     </div>
   </div>
 </template>
@@ -243,5 +299,54 @@ const inputPretty = computed<string>(() => {
   font-size: 12px;
   color: var(--text-muted);
   padding: 2px 0;
+}
+
+.qa-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.qa-item {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.qa-question {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  font-size: 12.5px;
+  color: var(--text);
+  line-height: 1.5;
+  flex-wrap: wrap;
+}
+
+.qa-chip {
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+  flex-shrink: 0;
+}
+
+.qa-answer {
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--pre-bg);
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text-secondary);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.qa-answer.empty {
+  color: var(--text-muted);
+  font-style: italic;
 }
 </style>

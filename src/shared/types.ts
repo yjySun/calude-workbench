@@ -49,6 +49,8 @@ export interface ToolUseBlock {
   input: Record<string, unknown>
   status: 'running' | 'done' | 'error' | 'denied'
   result?: string
+  /** AskUserQuestion 的用户回答：问题文本 -> 回答 */
+  answers?: Record<string, string>
 }
 
 export type Block = TextBlock | ThinkingBlock | ToolUseBlock
@@ -124,6 +126,35 @@ export interface PermissionDecision {
   requestId: string
   decision: 'allow' | 'allow_session' | 'deny'
   message?: string
+}
+
+export interface QuestionOption {
+  label: string
+  description: string
+  preview?: string
+}
+
+export interface QuestionItem {
+  question: string
+  header: string
+  options: QuestionOption[]
+  multiSelect?: boolean
+}
+
+/** AskUserQuestion 工具发给渲染层的问卷请求 */
+export interface QuestionRequest {
+  requestId: string
+  sessionId: string
+  questions: QuestionItem[]
+  createdAt: number
+}
+
+export interface QuestionAnswer {
+  requestId: string
+  /** 问题文本 -> 回答（多选以 ", " 连接）；未作答的题省略 */
+  answers: Record<string, string>
+  /** 用户直接跳过整组问题 */
+  skipped?: boolean
 }
 
 /** 输入框 / 菜单里可选的技能或斜杠命令 */

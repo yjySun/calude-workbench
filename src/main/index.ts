@@ -15,6 +15,7 @@ import type {
   PermissionDecision,
   PermissionMode,
   PermissionRequest,
+  QuestionAnswer,
   SessionMeta,
   SessionPatch,
   SessionState,
@@ -125,6 +126,12 @@ function getOrCreateRuntime(meta: SessionMeta): SessionRuntime {
       },
       onPermissionResolved(requestId: string) {
         send('permission:resolved', { requestId })
+      },
+      onQuestionRequest(request) {
+        send('question:request', request)
+      },
+      onQuestionResolved(requestId: string) {
+        send('question:resolved', { requestId })
       },
       onUsage(entry) {
         store.addUsageEntry(entry)
@@ -525,6 +532,12 @@ function registerIpc(): void {
   ipcMain.handle('permission:respond', ({ }, decision: PermissionDecision) => {
     for (const runtime of runtimes.values()) {
       runtime.resolvePermission(decision.requestId, decision.decision, decision.message)
+    }
+  })
+
+  ipcMain.handle('question:respond', ({ }, response: QuestionAnswer) => {
+    for (const runtime of runtimes.values()) {
+      runtime.resolveQuestion(response.requestId, response)
     }
   })
 

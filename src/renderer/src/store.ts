@@ -5,6 +5,8 @@ import type {
   PermissionDecision,
   PermissionMode,
   PermissionRequest,
+  QuestionAnswer,
+  QuestionRequest,
   SessionState,
   SlashCommandInfo,
   ThemeSource,
@@ -22,6 +24,7 @@ interface AppState {
   messages: Record<string, ChatMessage[]>
   loaded: Record<string, boolean>
   permissions: PermissionRequest[]
+  questions: QuestionRequest[]
   drafts: Record<string, string>
   collapsed: Record<string, boolean>
   expandedWorkspaces: Record<string, boolean>
@@ -51,6 +54,7 @@ export const state = reactive<AppState>({
   messages: {},
   loaded: {},
   permissions: [],
+  questions: [],
   drafts: {},
   collapsed: {},
   expandedWorkspaces: {},
@@ -218,6 +222,16 @@ function registerEvents(): void {
 
   window.api.onPermissionResolved(({ requestId }) => {
     state.permissions = state.permissions.filter((p) => p.requestId !== requestId)
+  })
+
+  window.api.onQuestionRequest((request) => {
+    if (!state.questions.some((q) => q.requestId === request.requestId)) {
+      state.questions.push(request)
+    }
+  })
+
+  window.api.onQuestionResolved(({ requestId }) => {
+    state.questions = state.questions.filter((q) => q.requestId !== requestId)
   })
 
   window.api.onUsageEntry((entry) => {
@@ -392,6 +406,16 @@ export async function respondPermission(decision: PermissionDecision): Promise<v
   if (index >= 0) state.permissions.splice(index, 1)
   try {
     await window.api.respondPermission(decision)
+  } catch (err) {
+    showToast(cleanErrorMessage(err))
+  }
+}
+
+export async function respondQuestion(response: QuestionAnswer): Promise<void> {
+  const index = state.questions.findIndex((q) => q.requestId === response.requestId)
+  if (index >= 0) state.questions.splice(index, 1)
+  try {
+    await window.api.respondQuestion(response)
   } catch (err) {
     showToast(cleanErrorMessage(err))
   }

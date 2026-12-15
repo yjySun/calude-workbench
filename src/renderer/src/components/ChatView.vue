@@ -11,6 +11,7 @@ import {
 } from '../store'
 import MessageItem from './MessageItem.vue'
 import Composer from './Composer.vue'
+import QuestionPanel from './QuestionPanel.vue'
 
 const scroller = ref<HTMLDivElement | null>(null)
 let stickToBottom = true
@@ -22,6 +23,7 @@ const examples = [
 ]
 
 const messageList = activeMessages
+const activeQuestion = computed(() => state.questions[0] ?? null)
 const streamingIndex = computed(() => {
   if (!activeRunning.value) return -1
   return messageList.value.length - 1
@@ -120,6 +122,12 @@ function useExample(text: string): void {
     </div>
 
     <template v-else>
+      <QuestionPanel
+        v-if="activeQuestion"
+        :key="activeQuestion.requestId"
+        :request="activeQuestion"
+      />
+
       <div v-if="!state.claudePath" class="banner warning">
         <AlertTriangle :size="15" />
         <div class="banner-text">

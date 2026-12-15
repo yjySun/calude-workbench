@@ -1,6 +1,6 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import type { ElectronApi } from '@shared/api'
-import type { PermissionDecision, PermissionMode } from '@shared/types'
+import type { PermissionDecision, PermissionMode, QuestionAnswer } from '@shared/types'
 
 function subscribe<T>(channel: string, callback: (payload: T) => void): () => void {
   const listener = (_event: Electron.IpcRendererEvent, payload: T): void => callback(payload)
@@ -27,6 +27,8 @@ const api: ElectronApi = {
     ipcRenderer.invoke('session:setActive', sessionId),
   respondPermission: (decision: PermissionDecision) =>
     ipcRenderer.invoke('permission:respond', decision),
+  respondQuestion: (response: QuestionAnswer) =>
+    ipcRenderer.invoke('question:respond', response),
   openExternal: (url: string) => ipcRenderer.invoke('shell:openExternal', { url }),
   revealPath: (target: string) => ipcRenderer.invoke('shell:revealPath', { path: target }),
   copyText: (text: string) => ipcRenderer.invoke('clipboard:write', { text }),
@@ -41,6 +43,8 @@ const api: ElectronApi = {
   onWorkspaceRemoved: (cb) => subscribe('workspace:removed', cb),
   onPermissionRequest: (cb) => subscribe('permission:request', cb),
   onPermissionResolved: (cb) => subscribe('permission:resolved', cb),
+  onQuestionRequest: (cb) => subscribe('question:request', cb),
+  onQuestionResolved: (cb) => subscribe('question:resolved', cb),
   onUsageEntry: (cb) => subscribe('usage:entry', cb)
 }
 

@@ -4,6 +4,8 @@ import type {
   MessagesUpdate,
   PermissionDecision,
   PermissionRequest,
+  QuestionAnswer,
+  QuestionRequest,
   SessionPatch,
   SessionState,
   SlashCommandInfo,
@@ -29,6 +31,7 @@ export interface ElectronApi {
   setPermissionMode(sessionId: string, mode: import('./types').PermissionMode): Promise<void>
   setActiveSession(sessionId: string | null): Promise<void>
   respondPermission(decision: PermissionDecision): Promise<void>
+  respondQuestion(response: QuestionAnswer): Promise<void>
   openExternal(url: string): Promise<void>
   revealPath(target: string): Promise<void>
   copyText(text: string): Promise<void>
@@ -42,5 +45,7 @@ export interface ElectronApi {
   onWorkspaceRemoved(cb: (payload: { workspaceId: string; sessionIds: string[] }) => void): () => void
   onPermissionRequest(cb: (request: PermissionRequest) => void): () => void
   onPermissionResolved(cb: (payload: { requestId: string }) => void): () => void
+  onQuestionRequest(cb: (request: QuestionRequest) => void): () => void
+  onQuestionResolved(cb: (payload: { requestId: string }) => void): () => void
   onUsageEntry(cb: (entry: import('./types').UsageEntry) => void): () => void
 }
