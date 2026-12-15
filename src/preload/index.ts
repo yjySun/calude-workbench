@@ -48,6 +48,8 @@ const api: ElectronApi = {
   listSkills: (workspaceId: string) => ipcRenderer.invoke('skills:list', workspaceId),
   listModels: () => ipcRenderer.invoke('models:list'),
   listFiles: (workspaceId: string) => ipcRenderer.invoke('files:list', workspaceId),
+  readFile: (workspaceId: string, filePath: string) =>
+    ipcRenderer.invoke('files:read', { workspaceId, path: filePath }),
   onSessionState: (cb) => subscribe('session:state', cb),
   onSessionMessages: (cb) => subscribe('session:messages', cb),
   onSessionDeleted: (cb) => subscribe('session:deleted', cb),

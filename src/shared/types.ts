@@ -204,6 +204,26 @@ export interface SlashCommandInfo {
   source?: string
 }
 
+/** 工作区文件预览内容 */
+export interface FilePreview {
+  /** 相对工作区根目录的路径（使用 / 分隔） */
+  path: string
+  kind: 'text' | 'image' | 'binary'
+  /** 文本内容（kind=text 时存在） */
+  content?: string
+  /** 图片 data URL（kind=image 时存在） */
+  dataUrl?: string
+  /** 推测的 highlight.js 语言 */
+  language?: string
+  /** 是否 Markdown 文件 */
+  markdown?: boolean
+  /** 文件字节大小 */
+  size: number
+  /** 文本是否因过大而截断 */
+  truncated?: boolean
+  mtimeMs?: number
+}
+
 export interface SendMessagePayload {
   sessionId: string
   text: string

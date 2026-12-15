@@ -9,6 +9,13 @@ import {
   Sparkles
 } from 'lucide-vue-next'
 import type { ChatMessage } from '@shared/types'
+import { activeWorkspace, openFilePreview, state } from '../store'
+import {
+  looksLikeAbsolutePath,
+  looksLikeRelativeFilePath,
+  normalizeFilePath,
+  stripTrailingPunctuation
+} from '../fileLinks'
 import ImageViewer from './ImageViewer.vue'
 import Markdown from './Markdown.vue'
 import ToolCard from './ToolCard.vue'
@@ -32,6 +39,46 @@ const userText = computed(() => {
     .map((b) => b.text)
     .join('\n')
 })
+
+interface UserTextSegment {
+  text: string
+  file?: string
+}
+
+/** 把用户消息中的 @文件路径 或文件路径识别为可点击的预览链接 */
+const userTextSegments = computed<UserTextSegment[]>(() => {
+  const value = userText.value
+  if (!value) return []
+  const workspaceId = activeWorkspace.value?.id
+  const files = new Set(workspaceId ? state.files[workspaceId] ?? [] : [])
+  const segments: UserTextSegment[] = []
+  const regex = /(^|\s)(@?[^\s]+)/g
+  let lastIndex = 0
+  let match: RegExpExecArray | null
+  while ((match = regex.exec(value)) !== null) {
+    const raw = match[2]
+    const isMention = raw.startsWith('@')
+    const core = stripTrailingPunctuation(raw)
+    const suffix = raw.slice(core.length)
+    const base = isMention ? core.slice(1) : core
+    const file = normalizeFilePath(base)
+    if (!file) continue
+    const known =
+      files.has(file) || looksLikeAbsolutePath(file) || looksLikeRelativeFilePath(file)
+    if (!known) continue
+    const tokenStart = match.index + match[1].length
+    if (tokenStart > lastIndex) segments.push({ text: value.slice(lastIndex, tokenStart) })
+    segments.push({ text: core, file })
+    if (suffix) segments.push({ text: suffix })
+    lastIndex = tokenStart + raw.length
+  }
+  if (lastIndex < value.length) segments.push({ text: value.slice(lastIndex) })
+  return segments.length > 0 ? segments : [{ text: value }]
+})
+
+function openMention(file: string): void {
+  void openFilePreview(activeWorkspace.value?.id, file)
+}
 
 function isThinkingOpen(index: number): boolean {
   if (openThinking[index] !== undefined) return openThinking[index]
@@ -113,7 +160,20 @@ async function copyUserText(): Promise<void> {
               <img :src="img.dataUrl" :alt="img.name || '图片'" />
             </button>
           </div>
-          <div v-if="userText.trim().length > 0" class="user-text">{{ userText }}</div>
+          <div v-if="userText.trim().length > 0" class="user-text">
+            <template v-for="(seg, i) in userTextSegments" :key="i">
+              <button
+                v-if="seg.file"
+                type="button"
+                class="user-mention"
+                :title="`点击预览 ${seg.file}`"
+                @click="openMention(seg.file)"
+              >
+                {{ seg.text }}
+              </button>
+              <template v-else>{{ seg.text }}</template>
+            </template>
+          </div>
         </div>
       </div>
       <ImageViewer v-if="previewSrc" :src="previewSrc" @close="previewSrc = ''" />
@@ -264,6 +324,22 @@ async function copyUserText(): Promise<void> {
   white-space: pre-wrap;
   padding: 0 4px;
   user-select: text;
+}
+
+.user-mention {
+  display: inline;
+  padding: 0 2px;
+  border-radius: 4px;
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+  font-family: var(--font-mono);
+  font-size: 0.92em;
+  cursor: pointer;
+  transition: background 0.12s;
+}
+
+.user-mention:hover {
+  background: var(--accent-border);
 }
 
 .user-bubble.with-images .user-text {

@@ -15,10 +15,24 @@ import {
   X
 } from 'lucide-vue-next'
 import type { ToolUseBlock } from '@shared/types'
+import { activeWorkspace, openFilePreview } from '../store'
 
 const props = defineProps<{ block: ToolUseBlock }>()
 
 const expanded = ref(false)
+
+const previewPath = computed<string>(() => {
+  const name = props.block.name
+  if (!['Read', 'Write', 'Edit', 'MultiEdit', 'NotebookEdit'].includes(name)) return ''
+  const input = props.block.input ?? {}
+  const value = name === 'NotebookEdit' ? input.notebook_path : input.file_path
+  return typeof value === 'string' ? value : ''
+})
+
+function openPreview(): void {
+  const filePath = previewPath.value
+  if (filePath) void openFilePreview(activeWorkspace.value?.id, filePath)
+}
 
 const icon = computed(() => {
   const name = props.block.name
@@ -108,7 +122,15 @@ const inputPretty = computed<string>(() => {
       <ChevronRight v-else :size="13" class="chevron" />
       <component :is="icon" :size="14" class="tool-icon" />
       <span class="tool-name">{{ block.name }}</span>
-      <span class="tool-summary" :title="summaryText">{{ summaryText }}</span>
+      <button
+        v-if="previewPath"
+        class="tool-summary tool-path"
+        :title="`点击预览 ${previewPath}`"
+        @click.stop="openPreview"
+      >
+        {{ summaryText }}
+      </button>
+      <span v-else class="tool-summary" :title="summaryText">{{ summaryText }}</span>
       <span class="tool-status" :title="statusText">
         <Loader2 v-if="block.status === 'running'" :size="13" class="spin" />
         <Check v-else-if="block.status === 'done'" :size="13" />
@@ -217,6 +239,17 @@ const inputPretty = computed<string>(() => {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.tool-path {
+  text-align: left;
+  padding: 0;
+  transition: color 0.12s;
+}
+
+.tool-path:hover {
+  color: var(--accent-strong);
+  text-decoration: underline;
 }
 
 .tool-status {

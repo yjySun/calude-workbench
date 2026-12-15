@@ -7,6 +7,7 @@ import {
   activeSession,
   activeWorkspace,
   loadSession,
+  loadWorkspaceFiles,
   state
 } from '../store'
 import MessageItem from './MessageItem.vue'
@@ -85,6 +86,15 @@ watch(
     if (id) void loadSession(id)
     void nextTick(scrollToBottom)
   }
+)
+
+// 让消息里的文件引用可被识别并点击预览
+watch(
+  () => activeWorkspace.value?.id,
+  (id) => {
+    if (id) void loadWorkspaceFiles(id)
+  },
+  { immediate: true }
 )
 
 function onSent(): void {

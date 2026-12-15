@@ -1,6 +1,7 @@
 import { computed, reactive } from 'vue'
 import type {
   ChatMessage,
+  FilePreview,
   GitStatus,
   ImageAttachment,
   ModelOption,
@@ -17,6 +18,15 @@ import type {
   UsageEntry,
   Workspace
 } from '@shared/types'
+
+export interface FilePreviewView {
+  workspaceId: string
+  /** 请求的路径（预览加载成功后为相对工作区的路径） */
+  path: string
+  data: FilePreview | null
+  loading: boolean
+  error: string | null
+}
 
 interface AppState {
   ready: boolean
@@ -49,6 +59,8 @@ interface AppState {
   filesLoading: Record<string, boolean>
   git: Record<string, GitStatus>
   gitLoading: Record<string, boolean>
+  /** 侧边栏文件预览面板 */
+  filePreview: FilePreviewView | null
 }
 
 export const state = reactive<AppState>({
@@ -80,7 +92,8 @@ export const state = reactive<AppState>({
   files: {},
   filesLoading: {},
   git: {},
-  gitLoading: {}
+  gitLoading: {},
+  filePreview: null
 })
 
 let toastTimer: ReturnType<typeof setTimeout> | null = null
@@ -267,6 +280,7 @@ function registerEvents(): void {
   })
 
   window.api.onWorkspaceRemoved(({ workspaceId, sessionIds }) => {
+    if (state.filePreview?.workspaceId === workspaceId) closeFilePreview()
     state.workspaces = state.workspaces.filter((w) => w.id !== workspaceId)
     delete state.collapsed[workspaceId]
     for (const id of sessionIds) {
@@ -584,6 +598,56 @@ export async function loadModels(force = false): Promise<void> {
   } finally {
     state.modelsLoading = false
   }
+}
+
+let previewSeq = 0
+
+export async function openFilePreview(
+  workspaceId: string | undefined,
+  filePath: string
+): Promise<void> {
+  if (!workspaceId || !filePath) return
+  const seq = ++previewSeq
+  const prev = state.filePreview
+  const keepData = prev && prev.workspaceId === workspaceId && prev.path === filePath ? prev.data : null
+  state.filePreview = {
+    workspaceId,
+    path: filePath,
+    data: keepData,
+    loading: true,
+    error: null
+  }
+  try {
+    const data = await window.api.readFile(workspaceId, filePath)
+    if (seq !== previewSeq) return
+    state.filePreview = {
+      workspaceId,
+      path: data.path,
+      data,
+      loading: false,
+      error: null
+    }
+  } catch (err) {
+    if (seq !== previewSeq) return
+    state.filePreview = {
+      workspaceId,
+      path: filePath,
+      data: null,
+      loading: false,
+      error: cleanErrorMessage(err)
+    }
+  }
+}
+
+export function closeFilePreview(): void {
+  previewSeq++
+  state.filePreview = null
+}
+
+export async function refreshFilePreview(): Promise<void> {
+  const view = state.filePreview
+  if (!view) return
+  await openFilePreview(view.workspaceId, view.path)
 }
 
 export async function loadWorkspaceFiles(workspaceId: string, force = false): Promise<void> {

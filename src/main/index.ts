@@ -9,6 +9,7 @@ import { query } from '@anthropic-ai/claude-agent-sdk'
 import { buildClaudeEnv, SessionRuntime } from './claude'
 import { Store } from './store'
 import type {
+  FilePreview,
   GitStatus,
   ImageAttachment,
   InitData,
@@ -220,15 +221,24 @@ async function walkWorkspaceFiles(root: string): Promise<string[]> {
 async function scanWorkspaceFiles(workspacePath: string): Promise<string[]> {
   if (!fs.existsSync(workspacePath)) return []
   try {
-    const { stdout } = await execFileAsync(
-      'git',
-      ['-C', workspacePath, 'ls-files', '--cached', '--others', '--exclude-standard', '-z'],
-      { encoding: 'utf8', timeout: 5000, maxBuffer: 32 * 1024 * 1024 }
-    )
-    return stdout
-      .split('\0')
-      .filter(Boolean)
-      .slice(0, FILE_LIST_LIMIT)
+    const git = (args: string[]) =>
+      execFileAsync('git', ['-C', workspacePath, ...args], {
+        encoding: 'utf8',
+        timeout: 8000,
+        maxBuffer: 32 * 1024 * 1024
+      })
+    // 已跟踪文件（含子模块内文件）与未跟踪但未被忽略的文件
+    const [{ stdout: tracked }, { stdout: others }] = await Promise.all([
+      git(['ls-files', '--cached', '--recurse-submodules', '-z']),
+      git(['ls-files', '--others', '--exclude-standard', '-z'])
+    ])
+    const files = new Set<string>()
+    for (const chunk of [tracked, others]) {
+      for (const file of chunk.split('\0')) {
+        if (file) files.add(file)
+      }
+    }
+    return [...files].sort().slice(0, FILE_LIST_LIMIT)
   } catch {
     // 非 git 仓库或 git 不可用，回退到目录遍历
     return walkWorkspaceFiles(workspacePath)
@@ -257,6 +267,142 @@ function getWorkspaceFiles(workspacePath: string): Promise<string[]> {
     })
   filesInflight.set(workspacePath, task)
   return task
+}
+
+const FILE_PREVIEW_TEXT_LIMIT = 512 * 1024
+const FILE_PREVIEW_IMAGE_LIMIT = 8 * 1024 * 1024
+
+const IMAGE_MIME: Record<string, string> = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.gif': 'image/gif',
+  '.webp': 'image/webp',
+  '.bmp': 'image/bmp',
+  '.ico': 'image/x-icon',
+  '.svg': 'image/svg+xml',
+  '.avif': 'image/avif'
+}
+
+const LANGUAGE_BY_EXT: Record<string, string> = {
+  '.ts': 'typescript',
+  '.tsx': 'typescript',
+  '.mts': 'typescript',
+  '.cts': 'typescript',
+  '.js': 'javascript',
+  '.jsx': 'javascript',
+  '.mjs': 'javascript',
+  '.cjs': 'javascript',
+  '.json': 'json',
+  '.jsonc': 'json',
+  '.css': 'css',
+  '.scss': 'scss',
+  '.less': 'less',
+  '.html': 'xml',
+  '.htm': 'xml',
+  '.xml': 'xml',
+  '.vue': 'xml',
+  '.svelte': 'xml',
+  '.md': 'markdown',
+  '.mdx': 'markdown',
+  '.py': 'python',
+  '.rb': 'ruby',
+  '.go': 'go',
+  '.rs': 'rust',
+  '.java': 'java',
+  '.kt': 'kotlin',
+  '.swift': 'swift',
+  '.c': 'c',
+  '.h': 'c',
+  '.cpp': 'cpp',
+  '.cc': 'cpp',
+  '.hpp': 'cpp',
+  '.cs': 'csharp',
+  '.php': 'php',
+  '.sh': 'bash',
+  '.bash': 'bash',
+  '.zsh': 'bash',
+  '.yml': 'yaml',
+  '.yaml': 'yaml',
+  '.toml': 'ini',
+  '.ini': 'ini',
+  '.sql': 'sql',
+  '.graphql': 'graphql',
+  '.gql': 'graphql',
+  '.dockerfile': 'dockerfile',
+  '.diff': 'diff',
+  '.patch': 'diff',
+  '.txt': 'plaintext',
+  '.env': 'properties'
+}
+
+function isPathInside(root: string, target: string): boolean {
+  const rel = path.relative(root, target)
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel))
+}
+
+async function readWorkspaceFile(workspacePath: string, requestedPath: string): Promise<FilePreview> {
+  if (!requestedPath || typeof requestedPath !== 'string') throw new Error('无效的文件路径')
+  const root = fs.realpathSync(workspacePath)
+  const trimmed = requestedPath.trim()
+  // 支持绝对路径与 ~ 路径（Claude 可能读取当前工作区之外的文件）
+  const expanded = trimmed.startsWith('~/') ? path.join(os.homedir(), trimmed.slice(2)) : trimmed
+  const resolved = path.resolve(root, expanded)
+
+  let real: string
+  try {
+    real = fs.realpathSync(resolved)
+  } catch {
+    throw new Error(`文件不存在：${requestedPath}`)
+  }
+
+  const stat = await fs.promises.stat(real)
+  if (stat.isDirectory()) throw new Error('这是文件夹，无法预览')
+
+  // 工作区内展示相对路径，工作区外直接展示绝对路径
+  const relPath = isPathInside(root, real)
+    ? path.relative(root, real).split(path.sep).join('/')
+    : real
+  const ext = path.extname(real).toLowerCase()
+  const mime = IMAGE_MIME[ext]
+  if (mime) {
+    if (stat.size > FILE_PREVIEW_IMAGE_LIMIT) {
+      throw new Error(`图片过大（${(stat.size / 1024 / 1024).toFixed(1)}MB），无法预览`)
+    }
+    const buffer = await fs.promises.readFile(real)
+    return {
+      path: relPath,
+      kind: 'image',
+      dataUrl: `data:${mime};base64,${buffer.toString('base64')}`,
+      size: stat.size,
+      mtimeMs: stat.mtimeMs
+    }
+  }
+
+  const buffer = await fs.promises.readFile(real)
+  const sample = buffer.subarray(0, Math.min(buffer.length, 8192))
+  const binary = sample.includes(0)
+  if (binary) {
+    return { path: relPath, kind: 'binary', size: stat.size, mtimeMs: stat.mtimeMs }
+  }
+
+  const truncated = buffer.length > FILE_PREVIEW_TEXT_LIMIT
+  const content = buffer
+    .subarray(0, truncated ? FILE_PREVIEW_TEXT_LIMIT : buffer.length)
+    .toString('utf8')
+  const language =
+    LANGUAGE_BY_EXT[ext] ??
+    (path.basename(real).toLowerCase() === 'dockerfile' ? 'dockerfile' : undefined)
+  return {
+    path: relPath,
+    kind: 'text',
+    content,
+    language,
+    markdown: ext === '.md' || ext === '.mdx',
+    size: stat.size,
+    truncated: truncated || undefined,
+    mtimeMs: stat.mtimeMs
+  }
 }
 
 async function readGitStatus(workspacePath: string): Promise<GitStatus> {
@@ -771,6 +917,10 @@ function registerIpc(): void {
     const workspace = store.getIndex().workspaces.find((w) => w.id === workspaceId)
     if (!workspace) return Promise.resolve([])
     return getWorkspaceFiles(workspace.path)
+  })
+
+  ipcMain.handle('files:read', ({ }, payload: { workspaceId: string; path: string }) => {
+    return readWorkspaceFile(getWorkspacePath(payload.workspaceId), payload.path)
   })
 }
 

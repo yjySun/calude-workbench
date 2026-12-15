@@ -47,6 +47,7 @@ export interface ElectronApi {
   listSkills(workspaceId: string): Promise<SlashCommandInfo[]>
   listModels(): Promise<ModelOption[]>
   listFiles(workspaceId: string): Promise<string[]>
+  readFile(workspaceId: string, filePath: string): Promise<import('./types').FilePreview>
   onSessionState(cb: (patch: SessionPatch) => void): () => void
   onSessionMessages(cb: (update: MessagesUpdate) => void): () => void
   onSessionDeleted(cb: (payload: { sessionId: string }) => void): () => void

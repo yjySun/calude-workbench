@@ -324,6 +324,17 @@ button:disabled {
   border-radius: 4px;
 }
 
+.md .md-file-link {
+  cursor: pointer;
+  color: var(--accent-strong);
+  text-decoration: none;
+}
+
+.md .md-file-link:hover {
+  background: var(--accent-soft);
+  text-decoration: underline;
+}
+
 .md pre {
   margin: 8px 0 12px;
   padding: 12px 14px;
