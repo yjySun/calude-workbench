@@ -609,7 +609,8 @@ async function generateCommitMessage(
         maxTurns: 1,
         model: store.getIndex().lastModel || undefined,
         persistSession: false,
-        settingSources: [],
+        // 与对话会话保持一致：需要加载用户/项目设置里的模型与鉴权配置（如第三方中转的环境变量）
+        settingSources: ['user', 'project', 'local'],
         systemPrompt: '你是一个只返回单行 git 提交信息的助手。不要调用任何工具。',
         abortController,
         env: buildClaudeEnv(),
