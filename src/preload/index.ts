@@ -38,6 +38,8 @@ const api: ElectronApi = {
   copyText: (text: string) => ipcRenderer.invoke('clipboard:write', { text }),
   setTheme: (source: import('@shared/types').ThemeSource) =>
     ipcRenderer.invoke('app:setTheme', source),
+  notify: (payload: { sessionId: string; title: string; body: string }) =>
+    ipcRenderer.invoke('app:notify', payload),
   listSkills: (workspaceId: string) => ipcRenderer.invoke('skills:list', workspaceId),
   listModels: () => ipcRenderer.invoke('models:list'),
   listFiles: (workspaceId: string) => ipcRenderer.invoke('files:list', workspaceId),
@@ -49,7 +51,8 @@ const api: ElectronApi = {
   onPermissionResolved: (cb) => subscribe('permission:resolved', cb),
   onQuestionRequest: (cb) => subscribe('question:request', cb),
   onQuestionResolved: (cb) => subscribe('question:resolved', cb),
-  onUsageEntry: (cb) => subscribe('usage:entry', cb)
+  onUsageEntry: (cb) => subscribe('usage:entry', cb),
+  onNotifyClick: (cb) => subscribe('notify:click', cb)
 }
 
 contextBridge.exposeInMainWorld('api', api)

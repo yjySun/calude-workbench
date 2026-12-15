@@ -3,6 +3,8 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import {
   Archive,
   ArchiveRestore,
+  Bell,
+  BellOff,
   ChevronDown,
   ChevronRight,
   Folder,
@@ -25,6 +27,7 @@ import {
   reorderWorkspaces,
   selectSession,
   sessionsOfWorkspace,
+  setNotifyEnabled,
   setSessionArchived,
   state
 } from '../store'
@@ -412,6 +415,17 @@ function onSessionDrop(e: DragEvent, session: SessionState): void {
 <template>
   <aside class="sidebar">
     <div class="titlebar">
+      <button
+        class="notify-btn"
+        :class="{ on: state.notifyEnabled }"
+        :title="state.notifyEnabled ? '任务完成桌面通知：已开启（点击关闭）' : '任务完成桌面通知：已关闭（点击开启）'"
+        :aria-pressed="state.notifyEnabled"
+        aria-label="切换任务完成桌面通知"
+        @click="setNotifyEnabled(!state.notifyEnabled)"
+      >
+        <Bell v-if="state.notifyEnabled" :size="13" />
+        <BellOff v-else :size="13" />
+      </button>
       <ThemeToggle />
     </div>
 
@@ -690,6 +704,7 @@ function onSessionDrop(e: DragEvent, session: SessionState): void {
   display: flex;
   align-items: center;
   justify-content: flex-end;
+  gap: 2px;
   padding: 0 7px;
   -webkit-app-region: drag;
   user-select: none;
@@ -697,6 +712,27 @@ function onSessionDrop(e: DragEvent, session: SessionState): void {
 
 .titlebar :deep(.theme-toggle) {
   -webkit-app-region: no-drag;
+}
+
+.notify-btn {
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-muted);
+  -webkit-app-region: no-drag;
+  transition: background 0.12s, color 0.12s;
+}
+
+.notify-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.notify-btn.on {
+  color: var(--accent);
 }
 
 /* 新建会话 */

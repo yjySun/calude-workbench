@@ -40,6 +40,7 @@ export interface ElectronApi {
   revealPath(target: string): Promise<void>
   copyText(text: string): Promise<void>
   setTheme(source: import('./types').ThemeSource): Promise<void>
+  notify(payload: { sessionId: string; title: string; body: string }): Promise<void>
   listSkills(workspaceId: string): Promise<SlashCommandInfo[]>
   listModels(): Promise<ModelOption[]>
   listFiles(workspaceId: string): Promise<string[]>
@@ -52,4 +53,5 @@ export interface ElectronApi {
   onQuestionRequest(cb: (request: QuestionRequest) => void): () => void
   onQuestionResolved(cb: (payload: { requestId: string }) => void): () => void
   onUsageEntry(cb: (entry: import('./types').UsageEntry) => void): () => void
+  onNotifyClick(cb: (payload: { sessionId: string }) => void): () => void
 }

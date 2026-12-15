@@ -1,4 +1,4 @@
-import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeTheme, shell } from 'electron'
+import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeTheme, Notification, shell } from 'electron'
 import { execFile, execFileSync } from 'node:child_process'
 import { promisify } from 'node:util'
 import { randomUUID } from 'node:crypto'
@@ -28,6 +28,8 @@ let mainWindow: BrowserWindow | null = null
 let store: Store
 let claudePath: string | null = null
 const runtimes = new Map<string, SessionRuntime>()
+/** 持有通知引用，防止被 GC 回收导致点不开或事件丢失 */
+const activeNotifications = new Set<Notification>()
 
 function send(channel: string, payload: unknown): void {
   if (mainWindow && !mainWindow.isDestroyed()) {
@@ -409,6 +411,62 @@ function getModels(): Promise<ModelOption[]> {
   return task
 }
 
+/**
+ * macOS 上开发模式或未签名应用拿不到通知权限（原生 Notification 会报 UNErrorDomain 1），
+ * 用 osascript 兜底展示；参数通过 argv 传入，避免字符串拼进 AppleScript 被注入。
+ */
+function showFallbackNotification(title: string, body: string): void {
+  if (process.platform !== 'darwin') return
+  execFileAsync(
+    'osascript',
+    [
+      '-e',
+      'on run argv',
+      '-e',
+      'display notification (item 2 of argv) with title (item 1 of argv)',
+      '-e',
+      'end run',
+      title,
+      body
+    ],
+    { timeout: 5000 }
+  ).catch((err) => {
+    console.warn('[notify] 备用通知也失败了', err)
+  })
+}
+
+function sendNotification(sessionId: string, title: string, body: string): void {
+  const nativeUnavailable = process.platform === 'darwin' && !app.isPackaged
+  if (nativeUnavailable || !Notification.isSupported()) {
+    showFallbackNotification(title, body)
+    return
+  }
+  const notification = new Notification({ title, body })
+  activeNotifications.add(notification)
+  let fellBack = false
+  const cleanup = (): void => {
+    activeNotifications.delete(notification)
+  }
+  notification.on('click', () => {
+    cleanup()
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      if (mainWindow.isMinimized()) mainWindow.restore()
+      if (!mainWindow.isVisible()) mainWindow.show()
+      mainWindow.focus()
+      mainWindow.webContents.send('notify:click', { sessionId })
+    }
+  })
+  notification.on('close', cleanup)
+  notification.on('failed', (_event, error) => {
+    console.warn('[notify] 系统通知失败，改用备用方式', error)
+    cleanup()
+    if (fellBack) return
+    fellBack = true
+    showFallbackNotification(title, body)
+  })
+  notification.show()
+}
+
 function registerIpc(): void {
   ipcMain.handle('app:init', (): InitData => {
     const index = store.getIndex()
@@ -586,6 +644,14 @@ function registerIpc(): void {
 
   ipcMain.handle('clipboard:write', ({ }, payload: { text: string }) => {
     clipboard.writeText(payload.text)
+  })
+
+  ipcMain.handle('app:notify', ({ }, payload: { sessionId: string; title: string; body: string }) => {
+    sendNotification(
+      String(payload.sessionId ?? ''),
+      String(payload.title || 'Claude Workbench'),
+      String(payload.body || '')
+    )
   })
 
   ipcMain.handle('app:setTheme', ({ }, source: ThemeSource) => {

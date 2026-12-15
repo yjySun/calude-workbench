@@ -11,6 +11,7 @@ import type {
   SessionState,
   SlashCommandInfo,
   ThemeSource,
+  TextBlock,
   UsageEntry,
   Workspace
 } from '@shared/types'
@@ -34,6 +35,7 @@ interface AppState {
   theme: ThemeSource
   resolvedTheme: 'light' | 'dark'
   toast: string | null
+  notifyEnabled: boolean
   usage: UsageEntry[]
   skills: Record<string, SlashCommandInfo[]>
   skillsLoading: Record<string, boolean>
@@ -64,6 +66,7 @@ export const state = reactive<AppState>({
   theme: 'system',
   resolvedTheme: 'light',
   toast: null,
+  notifyEnabled: true,
   usage: [],
   skills: {},
   skillsLoading: {},
@@ -78,6 +81,62 @@ let toastTimer: ReturnType<typeof setTimeout> | null = null
 let listenersRegistered = false
 
 const THEME_KEY = 'cw-theme'
+const NOTIFY_KEY = 'cw-notify-enabled'
+
+export function setNotifyEnabled(enabled: boolean): void {
+  state.notifyEnabled = enabled
+  try {
+    localStorage.setItem(NOTIFY_KEY, enabled ? '1' : '0')
+  } catch {
+    // 忽略持久化失败
+  }
+  showToast(enabled ? '任务完成桌面通知已开启' : '任务完成桌面通知已关闭')
+}
+
+function loadNotifyPreference(): void {
+  try {
+    const saved = localStorage.getItem(NOTIFY_KEY)
+    if (saved === '0') state.notifyEnabled = false
+    else if (saved === '1') state.notifyEnabled = true
+  } catch {
+    // localStorage 不可用时使用默认值
+  }
+}
+
+function notificationPreview(sessionId: string): string {
+  const list = state.messages[sessionId] ?? []
+  for (let i = list.length - 1; i >= 0; i--) {
+    const msg = list[i]
+    if (msg.role !== 'assistant') continue
+    const text = msg.blocks
+      .filter((b): b is TextBlock => b.type === 'text')
+      .map((b) => b.text)
+      .join(' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+    if (text) return text.length > 120 ? `${text.slice(0, 120)}…` : text
+  }
+  return ''
+}
+
+function notifyTurnFinished(sessionId: string): void {
+  if (!state.notifyEnabled) return
+  const session = state.sessions[sessionId]
+  if (!session) return
+  const title = session.title || '对话'
+  const error = session.error?.trim()
+  const preview = notificationPreview(sessionId)
+  let heading: string
+  let body: string
+  if (error) {
+    heading = `任务出错 · ${title}`
+    body = error.length > 120 ? `${error.slice(0, 120)}…` : error
+  } else {
+    heading = `任务完成 · ${title}`
+    body = preview || '点击查看结果'
+  }
+  void window.api.notify({ sessionId, title: heading, body }).catch(() => {})
+}
 
 function resolveTheme(source: ThemeSource): 'light' | 'dark' {
   if (source === 'system') {
@@ -181,8 +240,12 @@ function registerEvents(): void {
       delete state.unread[patch.sessionId]
     } else if (wasRunning) {
       const viewingNow = state.activeSessionId === patch.sessionId && document.hasFocus()
-      if (viewingNow) delete state.unread[patch.sessionId]
-      else state.unread[patch.sessionId] = true
+      if (viewingNow) {
+        delete state.unread[patch.sessionId]
+      } else {
+        state.unread[patch.sessionId] = true
+        notifyTurnFinished(patch.sessionId)
+      }
     }
   })
 
@@ -238,10 +301,15 @@ function registerEvents(): void {
   window.api.onUsageEntry((entry) => {
     state.usage.push(entry)
   })
+
+  window.api.onNotifyClick(({ sessionId }) => {
+    if (state.sessions[sessionId]) void selectSession(sessionId)
+  })
 }
 
 export async function initApp(): Promise<void> {
   if (state.ready) return
+  loadNotifyPreference()
   registerEvents()
   const data = await window.api.init()
   state.claudePath = data.claudePath
