@@ -21,7 +21,8 @@ const api: ElectronApi = {
   setSessionArchived: (id: string, archived: boolean) =>
     ipcRenderer.invoke('session:setArchived', { sessionId: id, archived }),
   getSession: (id: string) => ipcRenderer.invoke('session:get', id),
-  send: (sessionId: string, text: string) => ipcRenderer.invoke('chat:send', { sessionId, text }),
+  send: (sessionId: string, text: string, images?: import('@shared/types').ImageAttachment[]) =>
+    ipcRenderer.invoke('chat:send', { sessionId, text, images }),
   stop: (sessionId: string) => ipcRenderer.invoke('chat:stop', sessionId),
   setModel: (sessionId: string, model: string) =>
     ipcRenderer.invoke('session:setModel', { sessionId, model }),

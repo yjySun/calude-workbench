@@ -13,6 +13,7 @@ import type {
 import type {
   Block,
   ChatMessage,
+  ImageAttachment,
   PermissionMode,
   PermissionRequest,
   QuestionAnswer,
@@ -161,15 +162,16 @@ export class SessionRuntime {
     return this.lastError
   }
 
-  async send(text: string): Promise<void> {
+  async send(text: string, images: ImageAttachment[] = []): Promise<void> {
     if (this.closed) throw new Error('会话已关闭')
     const trimmed = text.trim()
-    if (!trimmed) return
+    const attachments = (Array.isArray(images) ? images : []).filter(isSendableImage)
+    if (!trimmed && attachments.length === 0) return
     if (this.running) throw new Error('当前对话仍在执行中，请等待完成或先停止')
 
     // 首次发送时用第一句话作为对话标题
     if (this.meta.title === '新对话') {
-      this.updateMeta({ title: summarizeTitle(trimmed) })
+      this.updateMeta({ title: summarizeTitle(trimmed || '[图片]') })
     }
 
     try {
@@ -183,7 +185,8 @@ export class SessionRuntime {
     const userMessage: ChatMessage = {
       id: `user-${randomUUID()}`,
       role: 'user',
-      blocks: [{ type: 'text', text: trimmed }],
+      blocks: trimmed ? [{ type: 'text', text: trimmed }] : [],
+      images: attachments.length > 0 ? attachments.map((img) => ({ ...img })) : undefined,
       createdAt: Date.now()
     }
     this.turnStartIndex = this.messages.length
@@ -196,9 +199,22 @@ export class SessionRuntime {
     this.callbacks.onState(this.meta, this.running)
     this.flushNow()
 
+    const content: Array<Record<string, unknown>> = []
+    if (trimmed) content.push({ type: 'text', text: trimmed })
+    for (const img of attachments) {
+      content.push({
+        type: 'image',
+        source: {
+          type: 'base64',
+          media_type: img.mediaType,
+          data: dataUrlToBase64(img.dataUrl)
+        }
+      })
+    }
+
     this.inputQueue.push({
       type: 'user',
-      message: { role: 'user', content: [{ type: 'text', text: trimmed }] },
+      message: { role: 'user', content },
       parent_tool_use_id: null
     } as unknown as SDKUserMessage)
     this.wakeInput?.()
@@ -949,6 +965,25 @@ function normalizeQuestions(raw: unknown): QuestionItem[] {
 
 function numOrZero(value: unknown): number {
   return typeof value === 'number' && Number.isFinite(value) ? value : 0
+}
+
+const SUPPORTED_IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp'])
+
+function isSendableImage(img: unknown): img is ImageAttachment {
+  if (!img || typeof img !== 'object') return false
+  const candidate = img as Partial<ImageAttachment>
+  return (
+    typeof candidate.id === 'string' &&
+    typeof candidate.mediaType === 'string' &&
+    SUPPORTED_IMAGE_TYPES.has(candidate.mediaType) &&
+    typeof candidate.dataUrl === 'string' &&
+    candidate.dataUrl.startsWith(`data:${candidate.mediaType};base64,`)
+  )
+}
+
+function dataUrlToBase64(dataUrl: string): string {
+  const idx = dataUrl.indexOf(',')
+  return idx >= 0 ? dataUrl.slice(idx + 1) : dataUrl
 }
 
 function summarizeTitle(text: string): string {

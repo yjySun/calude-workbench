@@ -29,7 +29,7 @@ export interface ElectronApi {
   deleteSession(id: string): Promise<void>
   setSessionArchived(id: string, archived: boolean): Promise<void>
   getSession(id: string): Promise<SessionDetail>
-  send(sessionId: string, text: string): Promise<void>
+  send(sessionId: string, text: string, images?: import('./types').ImageAttachment[]): Promise<void>
   stop(sessionId: string): Promise<void>
   setModel(sessionId: string, model: string): Promise<void>
   setPermissionMode(sessionId: string, mode: import('./types').PermissionMode): Promise<void>

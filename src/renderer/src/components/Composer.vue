@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { ArrowUp, ChevronDown, Folder, Square } from 'lucide-vue-next'
-import type { PermissionMode, SlashCommandInfo } from '@shared/types'
+import { ArrowUp, ChevronDown, Folder, Square, X } from 'lucide-vue-next'
+import type { ImageAttachment, PermissionMode, SlashCommandInfo } from '@shared/types'
 import {
   activeRunning,
   activeSession,
@@ -12,9 +12,11 @@ import {
   sendMessage,
   setModel,
   setPermissionMode,
+  showToast,
   state,
   stopSession
 } from '../store'
+import ImageViewer from './ImageViewer.vue'
 
 const emit = defineEmits<{ (e: 'sent'): void }>()
 
@@ -78,7 +80,106 @@ const text = computed<string>({
   }
 })
 
-const canSend = computed(() => text.value.trim().length > 0 && !activeRunning.value)
+const canSend = computed(
+  () => (text.value.trim().length > 0 || attachments.value.length > 0) && !activeRunning.value
+)
+
+const MAX_ATTACHMENTS = 8
+const MAX_IMAGE_BYTES = 5 * 1024 * 1024
+const IMAGE_TYPE_MAP: Record<string, string> = {
+  'image/png': 'image/png',
+  'image/jpeg': 'image/jpeg',
+  'image/jpg': 'image/jpeg',
+  'image/gif': 'image/gif',
+  'image/webp': 'image/webp'
+}
+
+const attachments = ref<ImageAttachment[]>([])
+const previewSrc = ref('')
+
+function readFileAsDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => resolve(String(reader.result ?? ''))
+    reader.onerror = () => reject(reader.error ?? new Error('读取图片失败'))
+    reader.readAsDataURL(file)
+  })
+}
+
+async function addImageFiles(files: Array<{ file: File; type?: string }>): Promise<void> {
+  for (const { file, type } of files) {
+    if (attachments.value.length >= MAX_ATTACHMENTS) {
+      showToast(`最多只能添加 ${MAX_ATTACHMENTS} 张图片`)
+      break
+    }
+    const mediaType = IMAGE_TYPE_MAP[(file.type || type || '').toLowerCase()]
+    if (!mediaType) {
+      showToast('仅支持粘贴 PNG、JPG、GIF、WebP 图片')
+      continue
+    }
+    if (file.size > MAX_IMAGE_BYTES) {
+      showToast('单张图片不能超过 5MB')
+      continue
+    }
+    try {
+      const raw = await readFileAsDataUrl(file)
+      const dataUrl = raw.replace(/^data:[^;]*;/, `data:${mediaType};`)
+      // 读取期间可能已切换会话或已移除，避免串会话
+      if (!sessionId.value) continue
+      attachments.value.push({
+        id: `img-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        mediaType,
+        dataUrl,
+        name: file.name || undefined
+      })
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '读取图片失败')
+    }
+  }
+}
+
+function insertTextAtCaret(insert: string): void {
+  const el = textareaRef.value
+  const value = text.value
+  const start = el ? el.selectionStart ?? value.length : value.length
+  const end = el ? el.selectionEnd ?? start : value.length
+  const next = value.slice(0, start) + insert + value.slice(end)
+  text.value = next
+  mirrorText.value = next
+  const pos = start + insert.length
+  void nextTick(() => {
+    if (el) {
+      el.focus()
+      el.setSelectionRange(pos, pos)
+    }
+    caret.value = pos
+    resize()
+  })
+}
+
+function onPaste(event: ClipboardEvent): void {
+  const clipboardData = event.clipboardData
+  if (!clipboardData) return
+  const items = clipboardData.items
+  if (!items) return
+  const files: Array<{ file: File; type: string }> = []
+  for (const item of items) {
+    if (item.kind === 'file' && item.type.startsWith('image/')) {
+      const file = item.getAsFile()
+      if (file) files.push({ file, type: item.type })
+    }
+  }
+  if (files.length === 0) return
+  event.preventDefault()
+  // 剪贴板同时带文字（如图文混排内容）时，把文字一并插入输入框
+  const plainText = clipboardData.getData('text/plain')
+  if (plainText) insertTextAtCaret(plainText)
+  void addImageFiles(files)
+}
+
+function removeAttachment(id: string): void {
+  attachments.value = attachments.value.filter((img) => img.id !== id)
+}
 
 const caret = ref(0)
 
@@ -341,10 +442,12 @@ async function submit(): Promise<void> {
   const id = state.activeSessionId
   if (!id || activeRunning.value) return
   const content = text.value.trim()
-  if (!content) return
-  const ok = await sendMessage(content)
+  const images = attachments.value.slice()
+  if (!content && images.length === 0) return
+  const ok = await sendMessage(content, images)
   if (ok) {
     text.value = ''
+    attachments.value = []
     emit('sent')
   }
   await nextTick()
@@ -443,6 +546,8 @@ watch(
 )
 
 watch(sessionId, () => {
+  attachments.value = []
+  previewSrc.value = ''
   void nextTick(() => {
     resize()
     textareaRef.value?.focus()
@@ -550,6 +655,26 @@ onBeforeUnmount(() => {
       </div>
     </Transition>
     <div class="composer" :class="{ focused: false }">
+      <div v-if="attachments.length > 0" class="attachment-row">
+        <div v-for="img in attachments" :key="img.id" class="attachment-item">
+          <button
+            type="button"
+            class="attachment-thumb"
+            title="点击预览图片"
+            @click="previewSrc = img.dataUrl"
+          >
+            <img :src="img.dataUrl" :alt="img.name || '图片'" />
+          </button>
+          <button
+            type="button"
+            class="attachment-remove"
+            title="移除图片"
+            @click="removeAttachment(img.id)"
+          >
+            <X :size="12" />
+          </button>
+        </div>
+      </div>
       <div class="composer-input-wrap">
         <div ref="mirrorRef" class="composer-mirror" aria-hidden="true"><span v-for="(seg, idx) in mentionSegments" :key="idx" class="mirror-seg" :class="{ 'mention-token': seg.mention }">{{ seg.text }}</span><span>&#8203;</span></div>
         <textarea
@@ -557,9 +682,10 @@ onBeforeUnmount(() => {
           v-model="text"
           class="composer-input"
           rows="1"
-          placeholder="输入消息，让 Claude 在工作区中执行任务…（/ 选择技能，@ 引用文件）"
+          placeholder="输入消息，让 Claude 在工作区中执行任务…（/ 选择技能，@ 引用文件，可粘贴图片）"
           spellcheck="false"
           @input="onInput"
+          @paste="onPaste"
           @scroll="syncScroll"
           @click="syncCaret"
           @keyup="syncCaret"
@@ -667,12 +793,13 @@ onBeforeUnmount(() => {
       </div>
     </div>
     <div class="composer-footer">
-      <span class="hint">Enter 发送 · Shift+Enter 换行 · / 技能 · @ 文件</span>
+      <span class="hint">Enter 发送 · Shift+Enter 换行 · / 技能 · @ 文件 · 可粘贴图片</span>
       <span v-if="activeWorkspace" class="cwd" :title="activeWorkspace.path">
         <Folder :size="12" />
         <span class="cwd-path">{{ activeWorkspace.path }}</span>
       </span>
     </div>
+    <ImageViewer v-if="previewSrc" :src="previewSrc" @close="previewSrc = ''" />
   </div>
 </template>
 
@@ -839,6 +966,67 @@ onBeforeUnmount(() => {
 
 .composer:focus-within {
   border-color: var(--accent-ring);
+}
+
+.attachment-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 2px 2px 4px 6px;
+}
+
+.attachment-item {
+  position: relative;
+  width: 64px;
+  height: 64px;
+  flex-shrink: 0;
+}
+
+.attachment-thumb {
+  display: block;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border-radius: 10px;
+  overflow: hidden;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-subtle);
+  cursor: zoom-in;
+  transition: border-color 0.12s;
+}
+
+.attachment-thumb:hover {
+  border-color: var(--accent-border);
+}
+
+.attachment-thumb img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.attachment-remove {
+  position: absolute;
+  top: -6px;
+  right: -6px;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  color: var(--text-secondary);
+  box-shadow: 0 2px 6px rgba(50, 38, 26, 0.16);
+  transition: background 0.12s, color 0.12s;
+}
+
+.attachment-remove:hover {
+  background: var(--danger-soft);
+  border-color: var(--danger-border);
+  color: var(--danger);
 }
 
 .composer-input-wrap {

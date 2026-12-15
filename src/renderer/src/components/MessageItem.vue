@@ -9,6 +9,7 @@ import {
   Sparkles
 } from 'lucide-vue-next'
 import type { ChatMessage } from '@shared/types'
+import ImageViewer from './ImageViewer.vue'
 import Markdown from './Markdown.vue'
 import ToolCard from './ToolCard.vue'
 
@@ -19,8 +20,11 @@ const props = defineProps<{
 
 const openThinking = reactive<Record<number, boolean>>({})
 const copied = ref(false)
+const previewSrc = ref('')
 
 const isUser = computed(() => props.message.role === 'user')
+
+const userImages = computed(() => props.message.images ?? [])
 
 const userText = computed(() => {
   return props.message.blocks
@@ -96,8 +100,23 @@ async function copyUserText(): Promise<void> {
           <Check v-if="copied" :size="13" />
           <Copy v-else :size="13" />
         </button>
-        <div class="user-bubble">{{ userText }}</div>
+        <div class="user-bubble" :class="{ 'with-images': userImages.length > 0 }">
+          <div v-if="userImages.length > 0" class="user-images">
+            <button
+              v-for="img in userImages"
+              :key="img.id"
+              type="button"
+              class="user-image-btn"
+              title="点击预览图片"
+              @click="previewSrc = img.dataUrl"
+            >
+              <img :src="img.dataUrl" :alt="img.name || '图片'" />
+            </button>
+          </div>
+          <div v-if="userText.trim().length > 0" class="user-text">{{ userText }}</div>
+        </div>
       </div>
+      <ImageViewer v-if="previewSrc" :src="previewSrc" @close="previewSrc = ''" />
     </template>
 
     <template v-else>
@@ -200,9 +219,55 @@ async function copyUserText(): Promise<void> {
   color: var(--text);
   font-size: 14px;
   line-height: 1.65;
-  white-space: pre-wrap;
   word-break: break-word;
   user-select: text;
+}
+
+.user-bubble.with-images {
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.user-images {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.user-image-btn {
+  display: block;
+  padding: 0;
+  border-radius: 10px;
+  overflow: hidden;
+  cursor: zoom-in;
+  flex-shrink: 0;
+  transition: opacity 0.12s;
+}
+
+.user-image-btn:hover {
+  opacity: 0.88;
+}
+
+.user-image-btn img {
+  display: block;
+  max-width: 260px;
+  max-height: 260px;
+  width: auto;
+  height: auto;
+  object-fit: contain;
+  border-radius: 10px;
+}
+
+.user-text {
+  white-space: pre-wrap;
+  padding: 0 4px;
+  user-select: text;
+}
+
+.user-bubble.with-images .user-text {
+  padding: 3px 6px 4px;
 }
 
 .message.assistant {

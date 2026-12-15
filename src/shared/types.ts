@@ -64,10 +64,21 @@ export interface ToolUseBlock {
 
 export type Block = TextBlock | ThinkingBlock | ToolUseBlock
 
+/** 用户消息中的图片附件（data URL 形式，便于直接展示与发送） */
+export interface ImageAttachment {
+  id: string
+  mediaType: string
+  /** data:image/...;base64,... */
+  dataUrl: string
+  name?: string
+}
+
 export interface ChatMessage {
   id: string
   role: 'user' | 'assistant'
   blocks: Block[]
+  /** 用户消息附带的图片 */
+  images?: ImageAttachment[]
   createdAt: number
   model?: string
   durationMs?: number
@@ -184,4 +195,5 @@ export interface SlashCommandInfo {
 export interface SendMessagePayload {
   sessionId: string
   text: string
+  images?: ImageAttachment[]
 }

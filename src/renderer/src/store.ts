@@ -1,6 +1,7 @@
 import { computed, reactive } from 'vue'
 import type {
   ChatMessage,
+  ImageAttachment,
   ModelOption,
   PermissionDecision,
   PermissionMode,
@@ -462,14 +463,24 @@ export async function removeWorkspace(workspaceId: string): Promise<void> {
   }
 }
 
-export async function sendMessage(text: string): Promise<boolean> {
+export async function sendMessage(
+  text: string,
+  images: ImageAttachment[] = []
+): Promise<boolean> {
   const id = state.activeSessionId
   if (!id) return false
   const trimmed = text.trim()
-  if (!trimmed) return false
+  if (!trimmed && images.length === 0) return false
+  // Vue 响应式代理无法通过 IPC 结构化克隆，发送前转成普通对象
+  const plainImages = images.map((img) => ({
+    id: img.id,
+    mediaType: img.mediaType,
+    dataUrl: img.dataUrl,
+    name: img.name
+  }))
   if (state.sessions[id]) state.sessions[id].error = undefined
   try {
-    await window.api.send(id, trimmed)
+    await window.api.send(id, trimmed, plainImages)
     return true
   } catch (err) {
     const message = cleanErrorMessage(err)

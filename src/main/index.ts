@@ -9,6 +9,7 @@ import { query } from '@anthropic-ai/claude-agent-sdk'
 import { buildClaudeEnv, SessionRuntime } from './claude'
 import { Store } from './store'
 import type {
+  ImageAttachment,
   InitData,
   MessagesUpdate,
   ModelOption,
@@ -584,13 +585,16 @@ function registerIpc(): void {
     store.setLastActiveSession(sessionId ?? undefined)
   })
 
-  ipcMain.handle('chat:send', async ({ }, payload: { sessionId: string; text: string }) => {
-    const meta = store.getSessionMeta(payload.sessionId)
-    if (!meta) throw new Error('会话不存在')
-    const runtime = getOrCreateRuntime(meta)
-    await runtime.send(payload.text)
-    store.setLastActiveSession(meta.id)
-  })
+  ipcMain.handle(
+    'chat:send',
+    async ({ }, payload: { sessionId: string; text: string; images?: ImageAttachment[] }) => {
+      const meta = store.getSessionMeta(payload.sessionId)
+      if (!meta) throw new Error('会话不存在')
+      const runtime = getOrCreateRuntime(meta)
+      await runtime.send(payload.text ?? '', Array.isArray(payload.images) ? payload.images : [])
+      store.setLastActiveSession(meta.id)
+    }
+  )
 
   ipcMain.handle('chat:stop', async ({ }, sessionId: string) => {
     const runtime = runtimes.get(sessionId)
