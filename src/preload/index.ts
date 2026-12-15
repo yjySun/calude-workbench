@@ -1,0 +1,39 @@
+import { contextBridge, ipcRenderer } from 'electron'
+import type { ElectronApi } from '@shared/api'
+import type { PermissionDecision, PermissionMode } from '@shared/types'
+
+function subscribe<T>(channel: string, callback: (payload: T) => void): () => void {
+  const listener = (_event: Electron.IpcRendererEvent, payload: T): void => callback(payload)
+  ipcRenderer.on(channel, listener)
+  return () => ipcRenderer.removeListener(channel, listener)
+}
+
+const api: ElectronApi = {
+  init: () => ipcRenderer.invoke('app:init'),
+  addWorkspace: () => ipcRenderer.invoke('workspace:add'),
+  removeWorkspace: (id: string) => ipcRenderer.invoke('workspace:remove', id),
+  createSession: (workspaceId: string) => ipcRenderer.invoke('session:create', workspaceId),
+  deleteSession: (id: string) => ipcRenderer.invoke('session:delete', id),
+  getSession: (id: string) => ipcRenderer.invoke('session:get', id),
+  send: (sessionId: string, text: string) => ipcRenderer.invoke('chat:send', { sessionId, text }),
+  stop: (sessionId: string) => ipcRenderer.invoke('chat:stop', sessionId),
+  setModel: (sessionId: string, model: string) =>
+    ipcRenderer.invoke('session:setModel', { sessionId, model }),
+  setPermissionMode: (sessionId: string, mode: PermissionMode) =>
+    ipcRenderer.invoke('session:setPermissionMode', { sessionId, mode }),
+  setActiveSession: (sessionId: string | null) =>
+    ipcRenderer.invoke('session:setActive', sessionId),
+  respondPermission: (decision: PermissionDecision) =>
+    ipcRenderer.invoke('permission:respond', decision),
+  openExternal: (url: string) => ipcRenderer.invoke('shell:openExternal', { url }),
+  revealPath: (target: string) => ipcRenderer.invoke('shell:revealPath', { path: target }),
+  copyText: (text: string) => ipcRenderer.invoke('clipboard:write', { text }),
+  onSessionState: (cb) => subscribe('session:state', cb),
+  onSessionMessages: (cb) => subscribe('session:messages', cb),
+  onSessionDeleted: (cb) => subscribe('session:deleted', cb),
+  onWorkspaceRemoved: (cb) => subscribe('workspace:removed', cb),
+  onPermissionRequest: (cb) => subscribe('permission:request', cb),
+  onPermissionResolved: (cb) => subscribe('permission:resolved', cb)
+}
+
+contextBridge.exposeInMainWorld('api', api)

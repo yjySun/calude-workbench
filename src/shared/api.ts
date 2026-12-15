@@ -1,0 +1,38 @@
+import type {
+  InitData,
+  MessagesUpdate,
+  PermissionDecision,
+  PermissionRequest,
+  SessionPatch,
+  SessionState,
+  Workspace
+} from './types'
+
+export interface SessionDetail {
+  state: SessionState
+  messages: import('./types').ChatMessage[]
+}
+
+export interface ElectronApi {
+  init(): Promise<InitData>
+  addWorkspace(): Promise<Workspace | null>
+  removeWorkspace(id: string): Promise<{ sessionIds: string[] }>
+  createSession(workspaceId: string): Promise<SessionState>
+  deleteSession(id: string): Promise<void>
+  getSession(id: string): Promise<SessionDetail>
+  send(sessionId: string, text: string): Promise<void>
+  stop(sessionId: string): Promise<void>
+  setModel(sessionId: string, model: string): Promise<void>
+  setPermissionMode(sessionId: string, mode: import('./types').PermissionMode): Promise<void>
+  setActiveSession(sessionId: string | null): Promise<void>
+  respondPermission(decision: PermissionDecision): Promise<void>
+  openExternal(url: string): Promise<void>
+  revealPath(target: string): Promise<void>
+  copyText(text: string): Promise<void>
+  onSessionState(cb: (patch: SessionPatch) => void): () => void
+  onSessionMessages(cb: (update: MessagesUpdate) => void): () => void
+  onSessionDeleted(cb: (payload: { sessionId: string }) => void): () => void
+  onWorkspaceRemoved(cb: (payload: { workspaceId: string; sessionIds: string[] }) => void): () => void
+  onPermissionRequest(cb: (request: PermissionRequest) => void): () => void
+  onPermissionResolved(cb: (payload: { requestId: string }) => void): () => void
+}

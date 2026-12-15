@@ -1,0 +1,19 @@
+appId: com.claudeworkbench.app
+productName: Claude Workbench
+directories:
+  output: release
+asar: true
+files:
+  - out/**
+  - package.json
+mac:
+  target:
+    - target: dmg
+      arch:
+        - arm64
+  category: public.app-category.developer-tools
+  identity: null
+  hardenedRuntime: false
+  gatekeeperAssess: false
+dmg:
+  artifactName: Claude-Workbench-${version}-${arch}.${ext}

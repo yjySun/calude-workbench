@@ -1,0 +1,752 @@
+import { randomUUID } from 'node:crypto'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { query } from '@anthropic-ai/claude-agent-sdk'
+import type {
+  CanUseTool,
+  PermissionResult,
+  Query,
+  SDKMessage,
+  SDKUserMessage
+} from '@anthropic-ai/claude-agent-sdk'
+import type {
+  Block,
+  ChatMessage,
+  PermissionMode,
+  PermissionRequest,
+  SessionMeta,
+  ThinkingBlock,
+  ToolUseBlock
+} from '@shared/types'
+
+export interface RuntimeCallbacks {
+  onState(meta: SessionMeta, running: boolean, error?: string): void
+  onMessages(changed: ChatMessage[]): void
+  onPersist(messages: ChatMessage[]): void
+  onPermissionRequest(request: PermissionRequest): void
+  onPermissionResolved(requestId: string): void
+}
+
+export interface RuntimeOptions {
+  meta: SessionMeta
+  workspacePath: string
+  messages: ChatMessage[]
+  claudePath: string
+  callbacks: RuntimeCallbacks
+}
+
+interface RawStreamEvent {
+  type: string
+  index?: number
+  message?: { id?: string; model?: string }
+  content_block?: {
+    type?: string
+    id?: string
+    name?: string
+    text?: string
+    thinking?: string
+  }
+  delta?: { type?: string; text?: string; thinking?: string; partial_json?: string }
+}
+
+interface ContentBlockOp {
+  kind: 'thinking' | 'text' | 'tool'
+  block: Block
+  partial?: string
+}
+
+interface PendingPermission {
+  toolName: string
+  input: Record<string, unknown>
+  resolve: (result: PermissionResult) => void
+}
+
+const MAX_TOOL_RESULT = 30000
+
+export class SessionRuntime {
+  readonly sessionId: string
+  private meta: SessionMeta
+  private readonly workspacePath: string
+  private readonly claudePath: string
+  private readonly callbacks: RuntimeCallbacks
+  private messages: ChatMessage[]
+
+  private q: Query | null = null
+  private abortController: AbortController | null = null
+  private inputQueue: SDKUserMessage[] = []
+  private wakeInput: (() => void) | null = null
+  private closed = false
+
+  private running = false
+  private lastError: string | undefined
+  private autoAllowedTools = new Set<string>()
+  private pendingPermissions = new Map<string, PendingPermission>()
+
+  private blockOps = new Map<string, Map<number, ContentBlockOp>>()
+  private dirty = new Map<string, ChatMessage>()
+  private flushTimer: NodeJS.Timeout | null = null
+  private persistTimer: NodeJS.Timeout | null = null
+  private turnStartIndex = 0
+  private stderrTail: string[] = []
+  private interruptFallbackTimer: NodeJS.Timeout | null = null
+  private interruptedByUser = false
+
+  constructor(options: RuntimeOptions) {
+    this.sessionId = options.meta.id
+    this.meta = { ...options.meta }
+    this.workspacePath = options.workspacePath
+    this.claudePath = options.claudePath
+    this.messages = options.messages
+    this.callbacks = options.callbacks
+  }
+
+  getMeta(): SessionMeta {
+    return this.meta
+  }
+
+  getMessages(): ChatMessage[] {
+    return this.messages
+  }
+
+  isRunning(): boolean {
+    return this.running
+  }
+
+  getError(): string | undefined {
+    return this.lastError
+  }
+
+  async send(text: string): Promise<void> {
+    if (this.closed) throw new Error('会话已关闭')
+    const trimmed = text.trim()
+    if (!trimmed) return
+    if (this.running) throw new Error('当前对话仍在执行中，请等待完成或先停止')
+
+    // 首次发送时用第一句话作为对话标题
+    if (this.meta.title === '新对话') {
+      this.updateMeta({ title: summarizeTitle(trimmed) })
+    }
+
+    try {
+      await this.ensureStarted()
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err)
+      this.setError(message)
+      throw err
+    }
+
+    const userMessage: ChatMessage = {
+      id: `user-${randomUUID()}`,
+      role: 'user',
+      blocks: [{ type: 'text', text: trimmed }],
+      createdAt: Date.now()
+    }
+    this.turnStartIndex = this.messages.length
+    this.messages.push(userMessage)
+    this.markDirty(userMessage)
+
+    this.running = true
+    this.interruptedByUser = false
+    this.lastError = undefined
+    this.callbacks.onState(this.meta, this.running)
+    this.flushNow()
+
+    this.inputQueue.push({
+      type: 'user',
+      message: { role: 'user', content: [{ type: 'text', text: trimmed }] },
+      parent_tool_use_id: null
+    } as unknown as SDKUserMessage)
+    this.wakeInput?.()
+    this.wakeInput = null
+  }
+
+  async stop(): Promise<void> {
+    this.resolveAllPending('用户中断了本次操作')
+    if (!this.running) return
+    this.interruptedByUser = true
+    const q = this.q
+    if (q) {
+      try {
+        await q.interrupt()
+      } catch (err) {
+        console.warn('[claude] interrupt 失败', err)
+      }
+      // 兜底：中断后若迟迟没有收到 result 事件，强制结束本轮
+      if (this.interruptFallbackTimer) clearTimeout(this.interruptFallbackTimer)
+      this.interruptFallbackTimer = setTimeout(() => {
+        if (!this.running) return
+        this.interruptedByUser = false
+        this.finishTurn({
+          costUsd: undefined,
+          durationMs: undefined,
+          stopReason: 'interrupted',
+          isError: false
+        })
+        this.abortController?.abort()
+        this.q = null
+      }, 4000)
+    } else {
+      this.finishTurn({ stopReason: 'interrupted', isError: false })
+    }
+  }
+
+  async setModel(model: string): Promise<void> {
+    this.updateMeta({ model: model || undefined })
+    if (this.q) {
+      try {
+        await this.q.setModel(model || undefined)
+      } catch (err) {
+        console.warn('[claude] setModel 失败', err)
+      }
+    }
+  }
+
+  async setPermissionMode(mode: PermissionMode): Promise<void> {
+    this.updateMeta({ permissionMode: mode })
+    if (this.q) {
+      try {
+        await this.q.setPermissionMode(mode)
+      } catch (err) {
+        console.warn('[claude] setPermissionMode 失败', err)
+      }
+    }
+  }
+
+  resolvePermission(requestId: string, decision: 'allow' | 'allow_session' | 'deny', message?: string): void {
+    const pending = this.pendingPermissions.get(requestId)
+    if (!pending) return
+    this.pendingPermissions.delete(requestId)
+    this.callbacks.onPermissionResolved(requestId)
+    if (decision === 'deny') {
+      pending.resolve({ behavior: 'deny', message: message || '用户拒绝了此操作' })
+      return
+    }
+    if (decision === 'allow_session') {
+      this.autoAllowedTools.add(pending.toolName)
+    }
+    pending.resolve({ behavior: 'allow', updatedInput: pending.input })
+  }
+
+  close(): void {
+    if (this.closed) return
+    this.closed = true
+    this.resolveAllPending('会话已关闭')
+    if (this.flushTimer) clearTimeout(this.flushTimer)
+    if (this.persistTimer) clearTimeout(this.persistTimer)
+    if (this.interruptFallbackTimer) clearTimeout(this.interruptFallbackTimer)
+    this.callbacks.onPersist(this.messages)
+    this.wakeInput?.()
+    this.wakeInput = null
+    try {
+      this.abortController?.abort()
+    } catch {
+      // 忽略
+    }
+    this.q = null
+  }
+
+  private updateMeta(patch: Partial<SessionMeta>): void {
+    Object.assign(this.meta, patch, { updatedAt: Date.now() })
+    this.callbacks.onState(this.meta, this.running, this.lastError)
+  }
+
+  private setError(message: string): void {
+    this.lastError = message
+    const last = this.findLastAssistant()
+    if (last) {
+      last.isError = true
+      last.errorText = last.errorText || message
+      this.markDirty(last)
+    }
+    this.callbacks.onState(this.meta, this.running, message)
+  }
+
+  private async ensureStarted(): Promise<void> {
+    if (this.q) return
+    if (!fs.existsSync(this.workspacePath)) {
+      throw new Error(`工作区目录不存在：${this.workspacePath}`)
+    }
+
+    const self = this
+    const prompt = (async function* (): AsyncGenerator<SDKUserMessage> {
+      while (!self.closed) {
+        if (self.inputQueue.length === 0) {
+          await new Promise<void>((resolve) => {
+            self.wakeInput = resolve
+          })
+        }
+        while (self.inputQueue.length > 0) {
+          yield self.inputQueue.shift()!
+        }
+      }
+    })()
+
+    this.abortController = new AbortController()
+    this.stderrTail = []
+
+    const canUseTool: CanUseTool = (toolName, input, opts) => this.handleCanUseTool(toolName, input, opts)
+
+    const q = query({
+      prompt,
+      options: {
+        cwd: this.workspacePath,
+        pathToClaudeCodeExecutable: this.claudePath,
+        resume: this.meta.claudeSessionId,
+        permissionMode: this.meta.permissionMode,
+        model: this.meta.model || undefined,
+        includePartialMessages: true,
+        settingSources: ['user', 'project', 'local'],
+        abortController: this.abortController,
+        canUseTool,
+        env: buildClaudeEnv(),
+        stderr: (data: string) => {
+          for (const line of data.split('\n')) {
+            if (line.trim()) this.stderrTail.push(line.trim())
+          }
+          if (this.stderrTail.length > 20) this.stderrTail.splice(0, this.stderrTail.length - 20)
+        }
+      }
+    })
+    this.q = q
+
+    void (async () => {
+      try {
+        for await (const msg of q) {
+          if (this.closed) break
+          this.handleSdkMessage(msg)
+        }
+      } catch (err) {
+        if (!this.closed) {
+          const base = err instanceof Error ? err.message : String(err)
+          const detail = this.stderrTail.slice(-3).join(' | ')
+          this.setError(detail ? `${base}（${detail}）` : base)
+        }
+      } finally {
+        if (this.q === q) this.q = null
+        if (this.running && !this.closed) {
+          this.finishTurn({ stopReason: 'error', isError: true })
+        }
+        if (!this.closed) {
+          this.callbacks.onState(this.meta, this.running, this.lastError)
+        }
+      }
+    })()
+  }
+
+  private handleSdkMessage(msg: SDKMessage): void {
+    const record = msg as unknown as Record<string, unknown>
+    const type = record.type as string
+
+    if (type === 'system') {
+      const subtype = record.subtype as string | undefined
+      if (subtype === 'init') {
+        const sessionId = record.session_id as string | undefined
+        const patch: Partial<SessionMeta> = {}
+        if (sessionId && sessionId !== this.meta.claudeSessionId) patch.claudeSessionId = sessionId
+        if (Object.keys(patch).length > 0) this.updateMeta(patch)
+      }
+      return
+    }
+
+    if (type === 'stream_event') {
+      if (record.parent_tool_use_id) return
+      const ev = record.event as RawStreamEvent | undefined
+      if (ev) this.handleStreamEvent(ev)
+      return
+    }
+
+    if (type === 'assistant') {
+      if (record.parent_tool_use_id) return
+      this.ingestAssistantFallback(record)
+      return
+    }
+
+    if (type === 'user') {
+      if (record.parent_tool_use_id) return
+      this.handleToolResults(record)
+      return
+    }
+
+    if (type === 'result') {
+      const sessionId = record.session_id as string | undefined
+      if (sessionId && sessionId !== this.meta.claudeSessionId) {
+        this.updateMeta({ claudeSessionId: sessionId })
+      }
+      if (this.interruptFallbackTimer) {
+        clearTimeout(this.interruptFallbackTimer)
+        this.interruptFallbackTimer = null
+      }
+      const wasInterrupted = this.interruptedByUser
+      this.interruptedByUser = false
+      if (wasInterrupted) {
+        this.finishTurn({ stopReason: 'interrupted', isError: false })
+      } else {
+        this.finishTurn({
+          costUsd: typeof record.total_cost_usd === 'number' ? record.total_cost_usd : undefined,
+          durationMs: typeof record.duration_ms === 'number' ? record.duration_ms : undefined,
+          stopReason:
+            (typeof record.stop_reason === 'string' && record.stop_reason) ||
+            (typeof record.subtype === 'string' ? record.subtype : undefined),
+          isError: Boolean(record.is_error),
+          errorText: typeof record.result === 'string' && record.is_error ? record.result : undefined
+        })
+      }
+      return
+    }
+    // 其余 SDK 事件（status、thinking_tokens、compact 等）暂不在界面展示
+  }
+
+  private handleStreamEvent(ev: RawStreamEvent): void {
+    if (ev.type === 'message_start') {
+      const sdkMessageId = ev.message?.id
+      if (!sdkMessageId) return
+      const uiId = `sdk-${sdkMessageId}`
+      this.activeStreamMessageId = uiId
+      let message = this.messages.find((m) => m.id === uiId)
+      if (!message) {
+        message = {
+          id: uiId,
+          role: 'assistant',
+          blocks: [],
+          createdAt: Date.now(),
+          model: ev.message?.model
+        }
+        this.messages.push(message)
+        this.blockOps.set(uiId, new Map())
+      }
+      this.markDirty(message)
+      return
+    }
+
+    const uiId = this.activeStreamMessageId
+    if (!uiId) return
+    const target = this.messages.find((m) => m.id === uiId)
+    const ops = this.blockOps.get(uiId)
+    if (!target || !ops) return
+
+    if (ev.type === 'content_block_start' && typeof ev.index === 'number' && ev.content_block) {
+      const cb = ev.content_block
+      if (cb.type === 'thinking') {
+        const block: ThinkingBlock = { type: 'thinking', thinking: cb.thinking ?? '' }
+        target.blocks.push(block)
+        ops.set(ev.index, { kind: 'thinking', block })
+      } else if (cb.type === 'text') {
+        const block: Block = { type: 'text', text: cb.text ?? '' }
+        target.blocks.push(block)
+        ops.set(ev.index, { kind: 'text', block })
+      } else if (cb.type === 'tool_use') {
+        const block: ToolUseBlock = {
+          type: 'tool_use',
+          id: cb.id ?? `tool-${randomUUID()}`,
+          name: cb.name ?? 'Tool',
+          input: {},
+          status: 'running'
+        }
+        target.blocks.push(block)
+        ops.set(ev.index, { kind: 'tool', block, partial: '' })
+      }
+      this.markDirty(target)
+      return
+    }
+
+    if (ev.type === 'content_block_delta' && typeof ev.index === 'number' && ev.delta) {
+      const op = ops.get(ev.index)
+      if (!op) return
+      if (ev.delta.type === 'text_delta' && op.kind === 'text' && op.block.type === 'text') {
+        op.block.text += ev.delta.text ?? ''
+      } else if (ev.delta.type === 'thinking_delta' && op.kind === 'thinking' && op.block.type === 'thinking') {
+        op.block.thinking += ev.delta.thinking ?? ''
+      } else if (ev.delta.type === 'input_json_delta' && op.kind === 'tool') {
+        op.partial = (op.partial ?? '') + (ev.delta.partial_json ?? '')
+      } else {
+        return
+      }
+      this.markDirty(target)
+      return
+    }
+
+    if (ev.type === 'content_block_stop' && typeof ev.index === 'number') {
+      const op = ops.get(ev.index)
+      if (op?.kind === 'tool' && op.block.type === 'tool_use') {
+        const raw = (op.partial ?? '').trim()
+        if (raw) {
+          try {
+            const parsed = JSON.parse(raw) as unknown
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+              op.block.input = parsed as Record<string, unknown>
+            }
+          } catch {
+            // 保留空对象，等待完整 assistant 消息兜底
+          }
+        }
+        this.markDirty(target)
+      }
+      return
+    }
+  }
+
+  private activeStreamMessageId: string | null = null
+
+  private ingestAssistantFallback(record: Record<string, unknown>): void {
+    const messageObj = record.message as
+      | { id?: string; model?: string; content?: Array<Record<string, unknown>> }
+      | undefined
+    if (!messageObj?.id || !Array.isArray(messageObj.content)) return
+    const uiId = `sdk-${messageObj.id}`
+    const existing = this.messages.find((m) => m.id === uiId)
+    if (existing) {
+      // 流式事件已经完整构建了该消息，这里只用来兜底补齐尚未解析出的工具入参
+      for (const rawBlock of messageObj.content) {
+        if (rawBlock.type === 'tool_use' && typeof rawBlock.id === 'string') {
+          const tool = existing.blocks.find(
+            (b): b is ToolUseBlock => b.type === 'tool_use' && b.id === rawBlock.id
+          )
+          if (tool && Object.keys(tool.input).length === 0 && rawBlock.input && typeof rawBlock.input === 'object') {
+            tool.input = rawBlock.input as Record<string, unknown>
+            this.markDirty(existing)
+          }
+        }
+      }
+      return
+    }
+    // 没有收到流式事件时（兼容兜底），用完整 assistant 消息构建
+    const message: ChatMessage = {
+      id: uiId,
+      role: 'assistant',
+      blocks: [],
+      createdAt: Date.now(),
+      model: messageObj.model
+    }
+    for (const rawBlock of messageObj.content) {
+      if (rawBlock.type === 'thinking' && typeof rawBlock.thinking === 'string') {
+        message.blocks.push({ type: 'thinking', thinking: rawBlock.thinking })
+      } else if (rawBlock.type === 'text' && typeof rawBlock.text === 'string') {
+        message.blocks.push({ type: 'text', text: rawBlock.text })
+      } else if (rawBlock.type === 'tool_use') {
+        message.blocks.push({
+          type: 'tool_use',
+          id: typeof rawBlock.id === 'string' ? rawBlock.id : `tool-${randomUUID()}`,
+          name: typeof rawBlock.name === 'string' ? rawBlock.name : 'Tool',
+          input:
+            rawBlock.input && typeof rawBlock.input === 'object' && !Array.isArray(rawBlock.input)
+              ? (rawBlock.input as Record<string, unknown>)
+              : {},
+          status: 'running'
+        })
+      }
+    }
+    this.messages.push(message)
+    this.markDirty(message)
+  }
+
+  private handleToolResults(record: Record<string, unknown>): void {
+    const messageObj = record.message as
+      | { content?: string | Array<Record<string, unknown>> }
+      | undefined
+    const content = messageObj?.content
+    if (!Array.isArray(content)) return
+    for (const rawBlock of content) {
+      if (rawBlock.type !== 'tool_result' || typeof rawBlock.tool_use_id !== 'string') continue
+      const toolUseId = rawBlock.tool_use_id
+      const isError = Boolean(rawBlock.is_error)
+      const text = normalizeToolResultContent(rawBlock.content)
+      for (const message of this.messages) {
+        const tool = message.blocks.find(
+          (b): b is ToolUseBlock => b.type === 'tool_use' && b.id === toolUseId
+        )
+        if (tool) {
+          tool.result = text.length > MAX_TOOL_RESULT ? `${text.slice(0, MAX_TOOL_RESULT)}\n…（输出过长已截断）` : text
+          tool.status = isError ? 'error' : 'done'
+          this.markDirty(message)
+          break
+        }
+      }
+    }
+  }
+
+  private finishTurn(info: {
+    costUsd?: number
+    durationMs?: number
+    stopReason?: string
+    isError?: boolean
+    errorText?: string
+  }): void {
+    this.running = false
+    this.activeStreamMessageId = null
+    let last = this.findLastAssistant(this.turnStartIndex)
+    if (!last && (info.isError || info.errorText)) {
+      last = {
+        id: `sdk-error-${randomUUID()}`,
+        role: 'assistant',
+        blocks: [],
+        createdAt: Date.now()
+      }
+      this.messages.push(last)
+    }
+    if (last) {
+      if (info.costUsd !== undefined) last.costUsd = info.costUsd
+      if (info.durationMs !== undefined) last.durationMs = info.durationMs
+      if (info.stopReason) last.stopReason = info.stopReason
+      if (info.isError) last.isError = true
+      if (info.errorText) last.errorText = info.errorText
+      this.markDirty(last)
+    }
+    this.persistNow()
+    this.flushNow()
+    this.callbacks.onState(this.meta, this.running, this.lastError)
+  }
+
+  private findLastAssistant(fromIndex = 0): ChatMessage | undefined {
+    for (let i = this.messages.length - 1; i >= fromIndex; i--) {
+      if (this.messages[i].role === 'assistant') return this.messages[i]
+    }
+    return undefined
+  }
+
+  private async handleCanUseTool(
+    toolName: string,
+    input: Record<string, unknown>,
+    opts: {
+      signal: AbortSignal
+      title?: string
+      decisionReason?: string
+      blockedPath?: string
+    }
+  ): Promise<PermissionResult> {
+    if (this.closed) return { behavior: 'deny', message: '会话已关闭' }
+    if (toolName === 'AskUserQuestion') {
+      return {
+        behavior: 'deny',
+        message: '当前客户端不支持交互式问卷，请直接用文本向用户提问。'
+      }
+    }
+    if (this.autoAllowedTools.has(toolName)) {
+      return { behavior: 'allow', updatedInput: input }
+    }
+
+    const requestId = randomUUID()
+    const request: PermissionRequest = {
+      requestId,
+      sessionId: this.sessionId,
+      toolName,
+      input,
+      title: opts.title,
+      decisionReason: opts.decisionReason,
+      blockedPath: opts.blockedPath,
+      createdAt: Date.now()
+    }
+    return new Promise<PermissionResult>((resolve) => {
+      this.pendingPermissions.set(requestId, { toolName, input, resolve })
+      if (opts.signal.aborted) {
+        this.pendingPermissions.delete(requestId)
+        resolve({ behavior: 'deny', message: '操作已取消' })
+        return
+      }
+      opts.signal.addEventListener(
+        'abort',
+        () => {
+          if (this.pendingPermissions.delete(requestId)) {
+            this.callbacks.onPermissionResolved(requestId)
+            resolve({ behavior: 'deny', message: '操作已取消' })
+          }
+        },
+        { once: true }
+      )
+      this.callbacks.onPermissionRequest(request)
+    })
+  }
+
+  private resolveAllPending(message: string): void {
+    for (const [requestId, pending] of this.pendingPermissions) {
+      this.pendingPermissions.delete(requestId)
+      this.callbacks.onPermissionResolved(requestId)
+      pending.resolve({ behavior: 'deny', message })
+    }
+  }
+
+  private markDirty(message: ChatMessage): void {
+    this.dirty.set(message.id, message)
+    if (!this.flushTimer) {
+      this.flushTimer = setTimeout(() => {
+        this.flushTimer = null
+        this.flushNow()
+      }, 25)
+    }
+  }
+
+  private flushNow(): void {
+    if (this.flushTimer) {
+      clearTimeout(this.flushTimer)
+      this.flushTimer = null
+    }
+    if (this.dirty.size === 0) return
+    const changed = [...this.dirty.values()]
+    this.dirty.clear()
+    this.callbacks.onMessages(changed)
+    this.schedulePersist()
+  }
+
+  private schedulePersist(): void {
+    if (this.persistTimer) return
+    this.persistTimer = setTimeout(() => {
+      this.persistTimer = null
+      this.callbacks.onPersist(this.messages)
+    }, 400)
+  }
+
+  private persistNow(): void {
+    if (this.persistTimer) {
+      clearTimeout(this.persistTimer)
+      this.persistTimer = null
+    }
+    this.callbacks.onPersist(this.messages)
+  }
+}
+
+function summarizeTitle(text: string): string {
+  const oneLine = text.replace(/\s+/g, ' ').trim()
+  return oneLine.length > 28 ? `${oneLine.slice(0, 28)}…` : oneLine || '新对话'
+}
+
+function normalizeToolResultContent(content: unknown): string {
+  if (typeof content === 'string') return content
+  if (Array.isArray(content)) {
+    const parts: string[] = []
+    for (const item of content) {
+      if (typeof item === 'string') {
+        parts.push(item)
+      } else if (item && typeof item === 'object') {
+        const obj = item as Record<string, unknown>
+        if (obj.type === 'text' && typeof obj.text === 'string') parts.push(obj.text)
+        else if (obj.type === 'image') parts.push('[图片]')
+        else parts.push(JSON.stringify(obj))
+      }
+    }
+    return parts.join('\n')
+  }
+  if (content == null) return ''
+  try {
+    return JSON.stringify(content, null, 2)
+  } catch {
+    return String(content)
+  }
+}
+
+export function buildClaudeEnv(): Record<string, string> {
+  const env: Record<string, string> = {}
+  for (const [key, value] of Object.entries(process.env)) {
+    if (typeof value === 'string') env[key] = value
+  }
+  const home = os.homedir()
+  const extraPaths = [
+    path.join(home, '.local', 'bin'),
+    '/opt/homebrew/bin',
+    '/usr/local/bin',
+    path.join(home, '.claude', 'local')
+  ]
+  const current = env.PATH || '/usr/bin:/bin:/usr/sbin:/sbin'
+  const merged = [...extraPaths, ...current.split(':')]
+  env.PATH = [...new Set(merged.filter(Boolean))].join(':')
+  return env
+}

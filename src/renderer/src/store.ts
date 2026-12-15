@@ -1,0 +1,305 @@
+import { computed, reactive } from 'vue'
+import type {
+  ChatMessage,
+  PermissionDecision,
+  PermissionMode,
+  PermissionRequest,
+  SessionState,
+  Workspace
+} from '@shared/types'
+
+interface AppState {
+  ready: boolean
+  claudePath: string | null
+  appVersion: string
+  workspaces: Workspace[]
+  sessions: Record<string, SessionState>
+  activeSessionId: string | null
+  messages: Record<string, ChatMessage[]>
+  loaded: Record<string, boolean>
+  permissions: PermissionRequest[]
+  drafts: Record<string, string>
+  collapsed: Record<string, boolean>
+  toast: string | null
+}
+
+export const state = reactive<AppState>({
+  ready: false,
+  claudePath: null,
+  appVersion: '',
+  workspaces: [],
+  sessions: {},
+  activeSessionId: null,
+  messages: {},
+  loaded: {},
+  permissions: [],
+  drafts: {},
+  collapsed: {},
+  toast: null
+})
+
+let toastTimer: ReturnType<typeof setTimeout> | null = null
+let listenersRegistered = false
+
+export function showToast(message: string): void {
+  state.toast = message
+  if (toastTimer) clearTimeout(toastTimer)
+  toastTimer = setTimeout(() => {
+    state.toast = null
+  }, 3600)
+}
+
+function cleanErrorMessage(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err)
+  return raw.replace(/^Error invoking remote method '[^']+':\s*(Error:\s*)?/, '')
+}
+
+function upsertMessages(sessionId: string, changed: ChatMessage[]): void {
+  let list = state.messages[sessionId]
+  if (!list) {
+    list = []
+    state.messages[sessionId] = list
+  }
+  for (const msg of changed) {
+    const idx = list.findIndex((m) => m.id === msg.id)
+    if (idx >= 0) list[idx] = msg
+    else list.push(msg)
+  }
+}
+
+function removeSessionLocal(sessionId: string): void {
+  delete state.sessions[sessionId]
+  delete state.messages[sessionId]
+  delete state.loaded[sessionId]
+  delete state.drafts[sessionId]
+  if (state.activeSessionId === sessionId) {
+    const next = mostRecentSession()
+    state.activeSessionId = next?.id ?? null
+    void window.api.setActiveSession(state.activeSessionId)
+    if (state.activeSessionId) void loadSession(state.activeSessionId)
+  }
+}
+
+function mostRecentSession(): SessionState | null {
+  const all = Object.values(state.sessions).sort((a, b) => b.updatedAt - a.updatedAt)
+  return all[0] ?? null
+}
+
+function registerEvents(): void {
+  if (listenersRegistered) return
+  listenersRegistered = true
+
+  window.api.onSessionState((patch) => {
+    state.sessions[patch.sessionId] = patch.state
+  })
+
+  window.api.onSessionMessages((update) => {
+    upsertMessages(update.sessionId, update.messages)
+  })
+
+  window.api.onSessionDeleted(({ sessionId }) => {
+    removeSessionLocal(sessionId)
+  })
+
+  window.api.onWorkspaceRemoved(({ workspaceId, sessionIds }) => {
+    state.workspaces = state.workspaces.filter((w) => w.id !== workspaceId)
+    delete state.collapsed[workspaceId]
+    for (const id of sessionIds) {
+      delete state.sessions[id]
+      delete state.messages[id]
+      delete state.loaded[id]
+      delete state.drafts[id]
+    }
+    if (state.activeSessionId && sessionIds.includes(state.activeSessionId)) {
+      const next = mostRecentSession()
+      state.activeSessionId = next?.id ?? null
+      void window.api.setActiveSession(state.activeSessionId)
+      if (state.activeSessionId) void loadSession(state.activeSessionId)
+    }
+  })
+
+  window.api.onPermissionRequest((request) => {
+    if (!state.permissions.some((p) => p.requestId === request.requestId)) {
+      state.permissions.push(request)
+    }
+  })
+
+  window.api.onPermissionResolved(({ requestId }) => {
+    state.permissions = state.permissions.filter((p) => p.requestId !== requestId)
+  })
+}
+
+export async function initApp(): Promise<void> {
+  if (state.ready) return
+  registerEvents()
+  const data = await window.api.init()
+  state.claudePath = data.claudePath
+  state.appVersion = data.appVersion
+  state.workspaces = data.workspaces
+  for (const session of data.sessions) {
+    state.sessions[session.id] = session
+  }
+  state.ready = true
+  const preferred = data.lastActiveSessionId && state.sessions[data.lastActiveSessionId]
+    ? data.lastActiveSessionId
+    : mostRecentSession()?.id ?? null
+  if (preferred) {
+    state.activeSessionId = preferred
+    await loadSession(preferred)
+  }
+}
+
+export async function loadSession(sessionId: string): Promise<void> {
+  if (state.loaded[sessionId]) return
+  try {
+    const detail = await window.api.getSession(sessionId)
+    if (!state.loaded[sessionId]) {
+      const pending = state.messages[sessionId] ?? []
+      const merged = new Map(detail.messages.map((m) => [m.id, m]))
+      for (const m of pending) merged.set(m.id, m)
+      state.messages[sessionId] = [...merged.values()]
+      state.sessions[sessionId] = detail.state
+      state.loaded[sessionId] = true
+    }
+  } catch (err) {
+    showToast(cleanErrorMessage(err))
+  }
+}
+
+export async function selectSession(sessionId: string): Promise<void> {
+  if (!state.sessions[sessionId]) return
+  if (state.activeSessionId === sessionId) return
+  state.activeSessionId = sessionId
+  void window.api.setActiveSession(sessionId)
+  await loadSession(sessionId)
+}
+
+export async function createSession(workspaceId: string): Promise<SessionState> {
+  const session = await window.api.createSession(workspaceId)
+  state.sessions[session.id] = session
+  state.messages[session.id] = []
+  state.loaded[session.id] = true
+  state.activeSessionId = session.id
+  void window.api.setActiveSession(session.id)
+  return session
+}
+
+export async function deleteSession(sessionId: string): Promise<void> {
+  try {
+    await window.api.deleteSession(sessionId)
+  } catch (err) {
+    showToast(cleanErrorMessage(err))
+  }
+}
+
+export async function addWorkspace(): Promise<Workspace | null> {
+  try {
+    const workspace = await window.api.addWorkspace()
+    if (workspace && !state.workspaces.some((w) => w.id === workspace.id)) {
+      state.workspaces.push(workspace)
+    }
+    if (workspace) {
+      state.collapsed[workspace.id] = false
+    }
+    return workspace
+  } catch (err) {
+    showToast(cleanErrorMessage(err))
+    return null
+  }
+}
+
+export async function removeWorkspace(workspaceId: string): Promise<void> {
+  try {
+    await window.api.removeWorkspace(workspaceId)
+  } catch (err) {
+    showToast(cleanErrorMessage(err))
+  }
+}
+
+export async function sendMessage(text: string): Promise<boolean> {
+  const id = state.activeSessionId
+  if (!id) return false
+  const trimmed = text.trim()
+  if (!trimmed) return false
+  if (state.sessions[id]) state.sessions[id].error = undefined
+  try {
+    await window.api.send(id, trimmed)
+    return true
+  } catch (err) {
+    const message = cleanErrorMessage(err)
+    if (state.sessions[id]) state.sessions[id].error = message
+    showToast(`发送失败：${message}`)
+    return false
+  }
+}
+
+export async function stopSession(): Promise<void> {
+  const id = state.activeSessionId
+  if (!id) return
+  try {
+    await window.api.stop(id)
+  } catch (err) {
+    showToast(cleanErrorMessage(err))
+  }
+}
+
+export async function setModel(model: string): Promise<void> {
+  const id = state.activeSessionId
+  if (!id) return
+  if (state.sessions[id]) state.sessions[id].model = model || undefined
+  try {
+    await window.api.setModel(id, model)
+  } catch (err) {
+    showToast(cleanErrorMessage(err))
+  }
+}
+
+export async function setPermissionMode(mode: PermissionMode): Promise<void> {
+  const id = state.activeSessionId
+  if (!id) return
+  if (state.sessions[id]) state.sessions[id].permissionMode = mode
+  try {
+    await window.api.setPermissionMode(id, mode)
+  } catch (err) {
+    showToast(cleanErrorMessage(err))
+  }
+}
+
+export async function respondPermission(decision: PermissionDecision): Promise<void> {
+  const index = state.permissions.findIndex((p) => p.requestId === decision.requestId)
+  if (index >= 0) state.permissions.splice(index, 1)
+  try {
+    await window.api.respondPermission(decision)
+  } catch (err) {
+    showToast(cleanErrorMessage(err))
+  }
+}
+
+export function sessionsOfWorkspace(workspaceId: string): SessionState[] {
+  return Object.values(state.sessions)
+    .filter((s) => s.workspaceId === workspaceId)
+    .sort((a, b) => b.updatedAt - a.updatedAt)
+}
+
+export function workspaceOfSession(session: SessionState | null): Workspace | undefined {
+  if (!session) return undefined
+  return state.workspaces.find((w) => w.id === session.workspaceId)
+}
+
+export const activeSession = computed<SessionState | null>(() =>
+  state.activeSessionId ? state.sessions[state.activeSessionId] ?? null : null
+)
+
+export const activeMessages = computed<ChatMessage[]>(() =>
+  state.activeSessionId ? state.messages[state.activeSessionId] ?? [] : []
+)
+
+export const activeWorkspace = computed<Workspace | undefined>(() =>
+  workspaceOfSession(activeSession.value)
+)
+
+export const activeRunning = computed<boolean>(() => activeSession.value?.running ?? false)
+
+export function sessionTitle(sessionId: string): string {
+  return state.sessions[sessionId]?.title ?? '对话'
+}

@@ -1,0 +1,328 @@
+<script setup lang="ts">
+import { computed, reactive, ref } from 'vue'
+import {
+  AlertTriangle,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Copy,
+  Sparkles
+} from 'lucide-vue-next'
+import type { ChatMessage } from '@shared/types'
+import Markdown from './Markdown.vue'
+import ToolCard from './ToolCard.vue'
+
+const props = defineProps<{
+  message: ChatMessage
+  streaming: boolean
+}>()
+
+const openThinking = reactive<Record<number, boolean>>({})
+const copied = ref(false)
+
+const isUser = computed(() => props.message.role === 'user')
+
+const userText = computed(() => {
+  return props.message.blocks
+    .filter((b): b is Extract<typeof b, { type: 'text' }> => b.type === 'text')
+    .map((b) => b.text)
+    .join('\n')
+})
+
+function isThinkingOpen(index: number): boolean {
+  if (openThinking[index] !== undefined) return openThinking[index]
+  return props.streaming && index === props.message.blocks.length - 1
+}
+
+function toggleThinking(index: number): void {
+  openThinking[index] = !isThinkingOpen(index)
+}
+
+const errorText = computed(() => {
+  if (!props.message.isError && !props.message.errorText) return ''
+  return props.message.errorText || '本轮执行出错'
+})
+
+const metaParts = computed<string[]>(() => {
+  const parts: string[] = []
+  if (props.message.durationMs !== undefined) {
+    parts.push(`${(props.message.durationMs / 1000).toFixed(1)}s`)
+  }
+  if (props.message.costUsd !== undefined) {
+    parts.push(`$${props.message.costUsd.toFixed(4)}`)
+  }
+  if (props.message.stopReason === 'interrupted') parts.push('已停止')
+  return parts
+})
+
+const hasCopyableText = computed(() =>
+  props.message.blocks.some((b) => b.type === 'text' && b.text.trim().length > 0)
+)
+
+async function copyText(): Promise<void> {
+  const text = props.message.blocks
+    .filter((b): b is Extract<typeof b, { type: 'text' }> => b.type === 'text')
+    .map((b) => b.text)
+    .join('\n\n')
+  if (!text) return
+  await window.api.copyText(text)
+  copied.value = true
+  setTimeout(() => {
+    copied.value = false
+  }, 1600)
+}
+</script>
+
+<template>
+  <div class="message" :class="isUser ? 'user' : 'assistant'">
+    <template v-if="isUser">
+      <div class="user-bubble">{{ userText }}</div>
+    </template>
+
+    <template v-else>
+      <div class="avatar">
+        <Sparkles :size="14" />
+      </div>
+      <div class="assistant-body">
+        <button v-if="hasCopyableText" class="copy-btn" title="复制回答" @click="copyText">
+          <Check v-if="copied" :size="13" />
+          <Copy v-else :size="13" />
+        </button>
+
+        <div v-if="message.blocks.length === 0 && streaming" class="typing">
+          <span class="dot"></span><span class="dot"></span><span class="dot"></span>
+          <span class="typing-text">Claude 正在思考…</span>
+        </div>
+
+        <template v-for="(block, index) in message.blocks" :key="index">
+          <template v-if="block.type === 'thinking'">
+            <div v-if="block.thinking.trim().length > 0" class="thinking">
+              <button class="thinking-header" @click="toggleThinking(index)">
+                <ChevronDown v-if="isThinkingOpen(index)" :size="13" />
+                <ChevronRight v-else :size="13" />
+                <span>思考过程</span>
+                <span class="thinking-len">{{ block.thinking.length }} 字</span>
+              </button>
+              <div v-if="isThinkingOpen(index)" class="thinking-content">{{ block.thinking }}</div>
+            </div>
+          </template>
+
+          <Markdown v-else-if="block.type === 'text'" :content="block.text" class="msg-text" />
+
+          <ToolCard v-else :block="block" />
+        </template>
+
+        <div v-if="errorText" class="error-box">
+          <AlertTriangle :size="15" />
+          <span>{{ errorText }}</span>
+        </div>
+
+        <div v-if="!streaming && message.blocks.length === 0 && !errorText" class="empty-reply">
+          （无内容）
+        </div>
+
+        <div v-if="metaParts.length > 0" class="meta-row">
+          <span v-for="(part, i) in metaParts" :key="i" class="meta-part">{{ part }}</span>
+        </div>
+      </div>
+    </template>
+  </div>
+</template>
+
+<style scoped>
+.message {
+  display: flex;
+  margin: 0 0 18px;
+  width: 100%;
+}
+
+.message.user {
+  justify-content: flex-end;
+}
+
+.user-bubble {
+  max-width: 78%;
+  padding: 10px 14px;
+  border-radius: 14px 14px 4px 14px;
+  background: #2e2c29;
+  color: var(--text);
+  font-size: 14px;
+  line-height: 1.65;
+  white-space: pre-wrap;
+  word-break: break-word;
+  user-select: text;
+}
+
+.message.assistant {
+  gap: 12px;
+  align-items: flex-start;
+}
+
+.avatar {
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+
+.assistant-body {
+  flex: 1;
+  min-width: 0;
+  position: relative;
+  padding-right: 4px;
+}
+
+.msg-text {
+  margin-bottom: 4px;
+}
+
+.copy-btn {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-muted);
+  opacity: 0;
+  transition: opacity 0.12s, background 0.12s, color 0.12s;
+  background: var(--bg);
+}
+
+.assistant-body:hover .copy-btn {
+  opacity: 1;
+}
+
+.copy-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.typing {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 0 6px;
+  color: var(--text-muted);
+  font-size: 13px;
+}
+
+.typing .dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--accent);
+  animation: bounce 1.2s infinite ease-in-out;
+}
+
+.typing .dot:nth-child(2) {
+  animation-delay: 0.15s;
+}
+
+.typing .dot:nth-child(3) {
+  animation-delay: 0.3s;
+}
+
+.typing-text {
+  margin-left: 4px;
+}
+
+@keyframes bounce {
+  0%,
+  60%,
+  100% {
+    opacity: 0.35;
+    transform: translateY(0);
+  }
+  30% {
+    opacity: 1;
+    transform: translateY(-3px);
+  }
+}
+
+.thinking {
+  margin: 2px 0 8px;
+  border-left: 2px solid var(--border-strong);
+  padding-left: 10px;
+}
+
+.thinking-header {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--text-muted);
+  padding: 2px 0;
+}
+
+.thinking-header:hover {
+  color: var(--text-secondary);
+}
+
+.thinking-len {
+  opacity: 0.75;
+}
+
+.thinking-content {
+  margin-top: 4px;
+  font-size: 12.5px;
+  line-height: 1.65;
+  color: var(--text-muted);
+  white-space: pre-wrap;
+  word-break: break-word;
+  user-select: text;
+  max-height: 320px;
+  overflow-y: auto;
+}
+
+.error-box {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 8px 0 4px;
+  padding: 10px 12px;
+  border-radius: 9px;
+  background: var(--danger-soft);
+  border: 1px solid rgba(231, 115, 115, 0.3);
+  color: #efb3b3;
+  font-size: 13px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.error-box svg {
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+.empty-reply {
+  font-size: 12.5px;
+  color: var(--text-muted);
+  padding: 2px 0;
+}
+
+.meta-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.meta-part + .meta-part::before {
+  content: '·';
+  margin-right: 8px;
+  opacity: 0.7;
+}
+</style>

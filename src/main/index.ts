@@ -1,0 +1,329 @@
+import { app, BrowserWindow, clipboard, dialog, ipcMain, shell } from 'electron'
+import { execFileSync } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { SessionRuntime } from './claude'
+import { Store } from './store'
+import type {
+  InitData,
+  MessagesUpdate,
+  PermissionDecision,
+  PermissionMode,
+  PermissionRequest,
+  SessionMeta,
+  SessionPatch,
+  SessionState,
+  Workspace
+} from '@shared/types'
+
+let mainWindow: BrowserWindow | null = null
+let store: Store
+let claudePath: string | null = null
+const runtimes = new Map<string, SessionRuntime>()
+
+function send(channel: string, payload: unknown): void {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send(channel, payload)
+  }
+}
+
+function findClaudePath(): string | null {
+  const candidates: string[] = []
+  if (process.env.CLAUDE_CLI_PATH) candidates.push(process.env.CLAUDE_CLI_PATH)
+  const home = os.homedir()
+  candidates.push(
+    path.join(home, '.local', 'bin', 'claude'),
+    '/opt/homebrew/bin/claude',
+    '/usr/local/bin/claude',
+    path.join(home, '.claude', 'local', 'claude'),
+    path.join(home, '.bun', 'bin', 'claude')
+  )
+  for (const candidate of candidates) {
+    try {
+      fs.accessSync(candidate, fs.constants.X_OK)
+      if (fs.statSync(candidate).isFile()) return candidate
+    } catch {
+      // 继续尝试下一个
+    }
+  }
+  try {
+    const shellBin = process.env.SHELL || '/bin/zsh'
+    const output = execFileSync(shellBin, ['-ilc', 'command -v claude'], {
+      encoding: 'utf8',
+      timeout: 5000,
+      stdio: ['ignore', 'pipe', 'ignore']
+    })
+    const found = output
+      .split('\n')
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .pop()
+    if (found) {
+      fs.accessSync(found, fs.constants.X_OK)
+      return found
+    }
+  } catch {
+    // 忽略查找失败
+  }
+  return null
+}
+
+function sessionState(meta: SessionMeta): SessionState {
+  const runtime = runtimes.get(meta.id)
+  return {
+    ...meta,
+    running: runtime?.isRunning() ?? false,
+    error: runtime?.getError()
+  }
+}
+
+function getOrCreateRuntime(meta: SessionMeta): SessionRuntime {
+  const existing = runtimes.get(meta.id)
+  if (existing) return existing
+  const workspace = store.getIndex().workspaces.find((w) => w.id === meta.workspaceId)
+  if (!workspace) throw new Error('工作区不存在')
+  if (!claudePath) throw new Error('未找到 claude CLI，请确认已安装 Claude Code 并加入 PATH')
+
+  const messages = store.loadSessionMessages(meta.id)
+  const runtime = new SessionRuntime({
+    meta,
+    workspacePath: workspace.path,
+    messages,
+    claudePath,
+    callbacks: {
+      onState(updatedMeta, running, error) {
+        const stored = store.updateSession(meta.id, {
+          title: updatedMeta.title,
+          claudeSessionId: updatedMeta.claudeSessionId,
+          model: updatedMeta.model,
+          permissionMode: updatedMeta.permissionMode
+        })
+        const merged: SessionState = {
+          ...(stored ?? updatedMeta),
+          running,
+          error
+        }
+        send('session:state', { sessionId: meta.id, state: merged } satisfies SessionPatch)
+      },
+      onMessages(changed) {
+        send('session:messages', { sessionId: meta.id, messages: changed } satisfies MessagesUpdate)
+      },
+      onPersist(messagesToSave) {
+        store.saveSessionMessages(meta.id, messagesToSave)
+      },
+      onPermissionRequest(request: PermissionRequest) {
+        send('permission:request', request)
+      },
+      onPermissionResolved(requestId: string) {
+        send('permission:resolved', { requestId })
+      }
+    }
+  })
+  runtimes.set(meta.id, runtime)
+  return runtime
+}
+
+function closeRuntime(sessionId: string): void {
+  const runtime = runtimes.get(sessionId)
+  if (runtime) {
+    runtime.close()
+    runtimes.delete(sessionId)
+  }
+}
+
+function registerIpc(): void {
+  ipcMain.handle('app:init', (): InitData => {
+    const index = store.getIndex()
+    return {
+      workspaces: index.workspaces,
+      sessions: index.sessions.map(sessionState),
+      claudePath,
+      appVersion: app.getVersion(),
+      lastActiveSessionId: index.lastActiveSessionId
+    }
+  })
+
+  ipcMain.handle('workspace:add', async (): Promise<Workspace | null> => {
+    if (!mainWindow) return null
+    const result = await dialog.showOpenDialog(mainWindow, {
+      title: '选择工作区文件夹',
+      properties: ['openDirectory', 'createDirectory']
+    })
+    if (result.canceled || result.filePaths.length === 0) return null
+    const dir = result.filePaths[0]
+    const same = store.getIndex().workspaces.find((w) => w.path === dir)
+    if (same) return same
+    const workspace: Workspace = {
+      id: randomUUID(),
+      name: path.basename(dir) || dir,
+      path: dir,
+      createdAt: Date.now()
+    }
+    store.addWorkspace(workspace)
+    return workspace
+  })
+
+  ipcMain.handle('workspace:remove', ({ }, workspaceId: string) => {
+    const index = store.getIndex()
+    const sessionIds = index.sessions.filter((s) => s.workspaceId === workspaceId).map((s) => s.id)
+    for (const id of sessionIds) closeRuntime(id)
+    store.removeWorkspace(workspaceId)
+    send('workspace:removed', { workspaceId, sessionIds })
+    return { sessionIds }
+  })
+
+  ipcMain.handle('session:create', ({ }, workspaceId: string): SessionState => {
+    const workspace = store.getIndex().workspaces.find((w) => w.id === workspaceId)
+    if (!workspace) throw new Error('工作区不存在')
+    const now = Date.now()
+    const meta: SessionMeta = {
+      id: randomUUID(),
+      workspaceId,
+      title: '新对话',
+      permissionMode: 'default',
+      createdAt: now,
+      updatedAt: now
+    }
+    store.addSession(meta)
+    store.setLastActiveSession(meta.id)
+    return { ...meta, running: false }
+  })
+
+  ipcMain.handle('session:delete', ({ }, sessionId: string) => {
+    closeRuntime(sessionId)
+    store.removeSession(sessionId)
+    send('session:deleted', { sessionId })
+  })
+
+  ipcMain.handle('session:get', ({ }, sessionId: string) => {
+    const meta = store.getSessionMeta(sessionId)
+    if (!meta) throw new Error('会话不存在')
+    const runtime = runtimes.get(sessionId)
+    return {
+      state: sessionState(meta),
+      messages: runtime ? runtime.getMessages() : store.loadSessionMessages(sessionId)
+    }
+  })
+
+  ipcMain.handle('session:setActive', ({ }, sessionId: string | null) => {
+    if (sessionId && !store.getSessionMeta(sessionId)) return
+    store.setLastActiveSession(sessionId ?? undefined)
+  })
+
+  ipcMain.handle('chat:send', async ({ }, payload: { sessionId: string; text: string }) => {
+    const meta = store.getSessionMeta(payload.sessionId)
+    if (!meta) throw new Error('会话不存在')
+    const runtime = getOrCreateRuntime(meta)
+    await runtime.send(payload.text)
+    store.setLastActiveSession(meta.id)
+  })
+
+  ipcMain.handle('chat:stop', async ({ }, sessionId: string) => {
+    const runtime = runtimes.get(sessionId)
+    if (runtime) await runtime.stop()
+  })
+
+  ipcMain.handle('session:setModel', async ({ }, payload: { sessionId: string; model: string }) => {
+    const meta = store.getSessionMeta(payload.sessionId)
+    if (!meta) return
+    const runtime = getOrCreateRuntime(meta)
+    await runtime.setModel(payload.model)
+  })
+
+  ipcMain.handle(
+    'session:setPermissionMode',
+    async ({ }, payload: { sessionId: string; mode: PermissionMode }) => {
+      const meta = store.getSessionMeta(payload.sessionId)
+      if (!meta) return
+      const runtime = getOrCreateRuntime(meta)
+      await runtime.setPermissionMode(payload.mode)
+    }
+  )
+
+  ipcMain.handle('permission:respond', ({ }, decision: PermissionDecision) => {
+    for (const runtime of runtimes.values()) {
+      runtime.resolvePermission(decision.requestId, decision.decision, decision.message)
+    }
+  })
+
+  ipcMain.handle('shell:openExternal', async ({ }, payload: { url: string }) => {
+    try {
+      const parsed = new URL(payload.url)
+      if (['http:', 'https:', 'mailto:'].includes(parsed.protocol)) {
+        await shell.openExternal(payload.url)
+      }
+    } catch {
+      // 非法 URL 忽略
+    }
+  })
+
+  ipcMain.handle('shell:revealPath', ({ }, payload: { path: string }) => {
+    shell.showItemInFolder(payload.path)
+  })
+
+  ipcMain.handle('clipboard:write', ({ }, payload: { text: string }) => {
+    clipboard.writeText(payload.text)
+  })
+}
+
+function createWindow(): void {
+  mainWindow = new BrowserWindow({
+    width: 1320,
+    height: 860,
+    minWidth: 960,
+    minHeight: 620,
+    title: 'Claude Workbench',
+    show: false,
+    backgroundColor: '#1f1e1d',
+    titleBarStyle: 'hiddenInset',
+    trafficLightPosition: { x: 16, y: 18 },
+    webPreferences: {
+      preload: path.join(import.meta.dirname, '../preload/index.cjs'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true
+    }
+  })
+
+  mainWindow.once('ready-to-show', () => {
+    mainWindow?.show()
+  })
+
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:\/\//.test(url)) void shell.openExternal(url)
+    return { action: 'deny' }
+  })
+
+  mainWindow.on('closed', () => {
+    mainWindow = null
+  })
+
+  const devUrl = process.env['ELECTRON_RENDERER_URL']
+  if (devUrl) {
+    void mainWindow.loadURL(devUrl)
+  } else {
+    void mainWindow.loadFile(path.join(import.meta.dirname, '../renderer/index.html'))
+  }
+}
+
+app.whenReady().then(() => {
+  app.setName('Claude Workbench')
+  store = new Store(app.getPath('userData'))
+  claudePath = findClaudePath()
+  registerIpc()
+  createWindow()
+
+  app.on('activate', () => {
+    if (BrowserWindow.getAllWindows().length === 0) createWindow()
+  })
+})
+
+app.on('window-all-closed', () => {
+  if (process.platform !== 'darwin') app.quit()
+})
+
+app.on('before-quit', () => {
+  for (const id of [...runtimes.keys()]) closeRuntime(id)
+})
