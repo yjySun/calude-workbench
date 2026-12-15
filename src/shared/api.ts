@@ -6,6 +6,7 @@ import type {
   PermissionRequest,
   QuestionAnswer,
   QuestionRequest,
+  RecentWorkspace,
   SessionPatch,
   SessionState,
   SlashCommandInfo,
@@ -19,7 +20,8 @@ export interface SessionDetail {
 
 export interface ElectronApi {
   init(): Promise<InitData>
-  addWorkspace(): Promise<Workspace | null>
+  addWorkspace(path?: string): Promise<Workspace | null>
+  listRecentWorkspaces(): Promise<RecentWorkspace[]>
   removeWorkspace(id: string): Promise<{ sessionIds: string[] }>
   createSession(workspaceId: string): Promise<SessionState>
   deleteSession(id: string): Promise<void>

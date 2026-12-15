@@ -10,7 +10,8 @@ function subscribe<T>(channel: string, callback: (payload: T) => void): () => vo
 
 const api: ElectronApi = {
   init: () => ipcRenderer.invoke('app:init'),
-  addWorkspace: () => ipcRenderer.invoke('workspace:add'),
+  addWorkspace: (path?: string) => ipcRenderer.invoke('workspace:add', path),
+  listRecentWorkspaces: () => ipcRenderer.invoke('workspace:recent'),
   removeWorkspace: (id: string) => ipcRenderer.invoke('workspace:remove', id),
   createSession: (workspaceId: string) => ipcRenderer.invoke('session:create', workspaceId),
   deleteSession: (id: string) => ipcRenderer.invoke('session:delete', id),

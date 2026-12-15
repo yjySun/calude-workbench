@@ -3,12 +3,14 @@ import path from 'node:path'
 import type {
   ChatMessage,
   PersistedIndex,
+  RecentWorkspace,
   SessionMeta,
   UsageEntry,
   Workspace
 } from '@shared/types'
 
 const USAGE_RETENTION_MS = 90 * 86_400_000
+const MAX_RECENT_WORKSPACES = 10
 
 /**
  * 极简 JSON 文件存储：
@@ -42,14 +44,19 @@ export class Store {
     try {
       const raw = fs.readFileSync(this.indexPath, 'utf8')
       const parsed = JSON.parse(raw) as Partial<PersistedIndex>
+      const workspaces = Array.isArray(parsed.workspaces) ? parsed.workspaces : []
+      const recentWorkspaces = Array.isArray(parsed.recentWorkspaces)
+        ? parsed.recentWorkspaces.filter(isRecentWorkspace)
+        : workspaces.map((w) => ({ name: w.name, path: w.path, lastUsedAt: w.createdAt }))
       return {
-        workspaces: Array.isArray(parsed.workspaces) ? parsed.workspaces : [],
+        workspaces,
         sessions: Array.isArray(parsed.sessions) ? parsed.sessions : [],
         lastActiveSessionId: parsed.lastActiveSessionId,
-        lastModel: typeof parsed.lastModel === 'string' ? parsed.lastModel : undefined
+        lastModel: typeof parsed.lastModel === 'string' ? parsed.lastModel : undefined,
+        recentWorkspaces
       }
     } catch {
-      return { workspaces: [], sessions: [] }
+      return { workspaces: [], sessions: [], recentWorkspaces: [] }
     }
   }
 
@@ -68,6 +75,17 @@ export class Store {
 
   addWorkspace(workspace: Workspace): void {
     this.index.workspaces.push(workspace)
+    this.writeIndex()
+  }
+
+  getRecentWorkspaces(): RecentWorkspace[] {
+    return this.index.recentWorkspaces ?? []
+  }
+
+  recordRecentWorkspace(entry: { name: string; path: string }): void {
+    const list = this.getRecentWorkspaces().filter((w) => w.path !== entry.path)
+    list.unshift({ name: entry.name, path: entry.path, lastUsedAt: Date.now() })
+    this.index.recentWorkspaces = list.slice(0, MAX_RECENT_WORKSPACES)
     this.writeIndex()
   }
 
@@ -214,6 +232,17 @@ export class Store {
     }
     this.writeUsage()
   }
+}
+
+function isRecentWorkspace(value: unknown): value is RecentWorkspace {
+  if (!value || typeof value !== 'object') return false
+  const w = value as Record<string, unknown>
+  return (
+    typeof w.name === 'string' &&
+    typeof w.path === 'string' &&
+    typeof w.lastUsedAt === 'number' &&
+    Number.isFinite(w.lastUsedAt)
+  )
 }
 
 function isUsageEntry(value: unknown): value is UsageEntry {

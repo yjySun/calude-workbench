@@ -7,6 +7,7 @@ import type {
   PermissionRequest,
   QuestionAnswer,
   QuestionRequest,
+  RecentWorkspace,
   SessionState,
   SlashCommandInfo,
   ThemeSource,
@@ -328,9 +329,9 @@ export async function setSessionArchived(sessionId: string, archived: boolean): 
   }
 }
 
-export async function addWorkspace(): Promise<Workspace | null> {
+export async function addWorkspace(path?: string): Promise<Workspace | null> {
   try {
-    const workspace = await window.api.addWorkspace()
+    const workspace = await window.api.addWorkspace(path)
     if (workspace && !state.workspaces.some((w) => w.id === workspace.id)) {
       state.workspaces.push(workspace)
     }
@@ -341,6 +342,16 @@ export async function addWorkspace(): Promise<Workspace | null> {
   } catch (err) {
     showToast(cleanErrorMessage(err))
     return null
+  }
+}
+
+export async function listRecentWorkspaces(): Promise<RecentWorkspace[]> {
+  try {
+    const list = await window.api.listRecentWorkspaces()
+    return Array.isArray(list) ? list : []
+  } catch (err) {
+    console.warn('[workspace] 加载最近项目失败', err)
+    return []
   }
 }
 

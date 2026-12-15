@@ -14,6 +14,13 @@ export interface Workspace {
   createdAt: number
 }
 
+/** 最近添加过的项目目录，用于快速重新添加 */
+export interface RecentWorkspace {
+  name: string
+  path: string
+  lastUsedAt: number
+}
+
 export interface SessionMeta {
   id: string
   workspaceId: string
@@ -110,6 +117,8 @@ export interface PersistedIndex {
   lastActiveSessionId?: string
   /** 上一次在任意会话中选择的模型，新对话默认沿用 */
   lastModel?: string
+  /** 最近添加过的项目目录 */
+  recentWorkspaces?: RecentWorkspace[]
 }
 
 export interface SessionPatch {

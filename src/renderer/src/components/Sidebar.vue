@@ -13,12 +13,13 @@ import {
   Trash2,
   X
 } from 'lucide-vue-next'
-import type { SessionState, Workspace } from '@shared/types'
+import type { RecentWorkspace, SessionState, Workspace } from '@shared/types'
 import {
   addWorkspace,
   archivedSessions,
   createSession,
   deleteSession,
+  listRecentWorkspaces,
   removeWorkspace,
   selectSession,
   sessionsOfWorkspace,
@@ -30,14 +31,33 @@ import ThemeToggle from './ThemeToggle.vue'
 const MAX_VISIBLE = 5
 
 const now = ref(Date.now())
+const recentOpen = ref(false)
+const recentList = ref<RecentWorkspace[]>([])
+const projectSection = ref<HTMLElement | null>(null)
+
+function onDocMousedown(e: MouseEvent): void {
+  if (!recentOpen.value) return
+  const el = projectSection.value
+  if (el && e.target instanceof Node && el.contains(e.target)) return
+  recentOpen.value = false
+}
+
+function onDocKeydown(e: KeyboardEvent): void {
+  if (e.key === 'Escape' && recentOpen.value) recentOpen.value = false
+}
+
 let clock: ReturnType<typeof setInterval> | null = null
 onMounted(() => {
   clock = setInterval(() => {
     now.value = Date.now()
   }, 30_000)
+  document.addEventListener('mousedown', onDocMousedown)
+  document.addEventListener('keydown', onDocKeydown)
 })
 onBeforeUnmount(() => {
   if (clock) clearInterval(clock)
+  document.removeEventListener('mousedown', onDocMousedown)
+  document.removeEventListener('keydown', onDocKeydown)
 })
 
 function startOfDay(ts: number): number {
@@ -204,8 +224,38 @@ async function onQuickNewSession(): Promise<void> {
   if (wsId) await onNewSession(wsId)
 }
 
+async function refreshRecent(): Promise<void> {
+  recentList.value = await listRecentWorkspaces()
+}
+
 async function onAddWorkspace(): Promise<void> {
-  await addWorkspace()
+  if (recentOpen.value) {
+    recentOpen.value = false
+    return
+  }
+  await refreshRecent()
+  if (recentList.value.length === 0) {
+    await addWorkspace()
+    await refreshRecent()
+    return
+  }
+  recentOpen.value = true
+}
+
+function isWorkspaceAdded(item: RecentWorkspace): boolean {
+  return state.workspaces.some((w) => w.path === item.path)
+}
+
+async function onPickRecent(item: RecentWorkspace): Promise<void> {
+  recentOpen.value = false
+  await addWorkspace(item.path)
+  await refreshRecent()
+}
+
+async function onBrowseWorkspace(): Promise<void> {
+  recentOpen.value = false
+  const ws = await addWorkspace()
+  if (ws) await refreshRecent()
 }
 
 async function onNewSession(workspaceId: string): Promise<void> {
@@ -316,11 +366,40 @@ function onSelectSession(sessionId: string): void {
       </div>
     </div>
 
-    <div class="section-row">
+    <div ref="projectSection" class="section-row">
       <span class="section-label">项目</span>
-      <button class="icon-btn add-ws" title="添加工作区" @click="onAddWorkspace">
+      <button
+        class="icon-btn add-ws"
+        :class="{ active: recentOpen }"
+        title="添加工作区"
+        @click="onAddWorkspace"
+      >
         <Plus :size="13" />
       </button>
+
+      <div v-if="recentOpen" class="recent-menu">
+        <div class="recent-title">最近添加的项目</div>
+        <button
+          v-for="item in recentList"
+          :key="item.path"
+          class="recent-item"
+          :title="item.path"
+          @click="onPickRecent(item)"
+        >
+          <Folder :size="14" :stroke-width="1.8" class="recent-icon" />
+          <span class="recent-main">
+            <span class="recent-name">{{ item.name }}</span>
+            <span class="recent-path">{{ item.path }}</span>
+          </span>
+          <span v-if="isWorkspaceAdded(item)" class="recent-tag">已添加</span>
+          <span v-else class="recent-time">{{ formatRelativeTime(item.lastUsedAt, now) }}</span>
+        </button>
+        <div v-if="recentList.length > 0" class="recent-divider"></div>
+        <button class="recent-item browse" @click="onBrowseWorkspace">
+          <FolderOpen :size="14" :stroke-width="1.8" class="recent-icon" />
+          <span class="recent-name">选择其他文件夹…</span>
+        </button>
+      </div>
     </div>
 
     <div class="ws-scroll">
@@ -612,10 +691,111 @@ function onSelectSession(sessionId: string): void {
 
 /* 项目 */
 .section-row {
+  position: relative;
   display: flex;
   align-items: center;
   padding: 12px 6px 3px 13px;
   flex-shrink: 0;
+}
+
+.add-ws.active {
+  background: var(--bg-active);
+  color: var(--text);
+}
+
+.recent-menu {
+  position: absolute;
+  top: calc(100% + 2px);
+  right: 6px;
+  z-index: 30;
+  width: 248px;
+  max-height: 320px;
+  overflow-y: auto;
+  padding: 6px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  border-radius: 11px;
+  box-shadow: var(--shadow-pop);
+}
+
+.recent-title {
+  padding: 3px 6px 5px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  color: var(--text-muted);
+  user-select: none;
+}
+
+.recent-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 7px;
+  border-radius: 7px;
+  text-align: left;
+  transition: background 0.1s;
+}
+
+.recent-item:hover {
+  background: var(--bg-hover);
+}
+
+.recent-icon {
+  color: var(--folder);
+  flex-shrink: 0;
+}
+
+.recent-item.browse .recent-icon {
+  color: var(--text-muted);
+}
+
+.recent-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.recent-name {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.recent-path {
+  font-size: 10.5px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.recent-tag {
+  flex-shrink: 0;
+  font-size: 10px;
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+}
+
+.recent-time {
+  flex-shrink: 0;
+  font-size: 10.5px;
+  color: var(--text-faint);
+  white-space: nowrap;
+}
+
+.recent-divider {
+  height: 1px;
+  margin: 4px 2px;
+  background: var(--border);
 }
 
 .section-label {

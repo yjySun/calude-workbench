@@ -422,16 +422,29 @@ function registerIpc(): void {
     }
   })
 
-  ipcMain.handle('workspace:add', async (): Promise<Workspace | null> => {
-    if (!mainWindow) return null
-    const result = await dialog.showOpenDialog(mainWindow, {
-      title: '选择工作区文件夹',
-      properties: ['openDirectory', 'createDirectory']
-    })
-    if (result.canceled || result.filePaths.length === 0) return null
-    const dir = result.filePaths[0]
+  ipcMain.handle('workspace:add', async ({ }, requestedPath?: string): Promise<Workspace | null> => {
+    let dir: string
+    if (typeof requestedPath === 'string' && requestedPath) {
+      try {
+        if (!fs.statSync(requestedPath).isDirectory()) return null
+      } catch {
+        return null
+      }
+      dir = requestedPath
+    } else {
+      if (!mainWindow) return null
+      const result = await dialog.showOpenDialog(mainWindow, {
+        title: '选择工作区文件夹',
+        properties: ['openDirectory', 'createDirectory']
+      })
+      if (result.canceled || result.filePaths.length === 0) return null
+      dir = result.filePaths[0]
+    }
     const same = store.getIndex().workspaces.find((w) => w.path === dir)
-    if (same) return same
+    if (same) {
+      store.recordRecentWorkspace({ name: same.name, path: same.path })
+      return same
+    }
     const workspace: Workspace = {
       id: randomUUID(),
       name: path.basename(dir) || dir,
@@ -439,8 +452,11 @@ function registerIpc(): void {
       createdAt: Date.now()
     }
     store.addWorkspace(workspace)
+    store.recordRecentWorkspace({ name: workspace.name, path: workspace.path })
     return workspace
   })
+
+  ipcMain.handle('workspace:recent', () => store.getRecentWorkspaces())
 
   ipcMain.handle('workspace:remove', ({ }, workspaceId: string) => {
     const index = store.getIndex()
