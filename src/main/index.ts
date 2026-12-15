@@ -554,16 +554,23 @@ function parsePorcelainPaths(line: string): string[] {
 }
 
 function cleanGeneratedCommitMessage(raw: string): string | null {
-  const lines = raw
-    .split('\n')
-    .map((line) => line.trim())
-    .map((line) => line.replace(/^```[a-zA-Z]*\s*/, '').replace(/```$/, '').trim())
-    .filter(Boolean)
-  let line = lines[0] ?? ''
-  line = line.replace(/^提交信息[:：]\s*/, '')
-  line = line.replace(/^["'`“”]+|["'`“”]+$/g, '').trim()
-  if (!line) return null
-  return line.length > 100 ? line.slice(0, 100) : line
+  for (const rawLine of raw.split('\n')) {
+    let line = rawLine.trim()
+    if (!line) continue
+    line = line.replace(/^```[a-zA-Z]*\s*/, '').replace(/```$/, '').trim()
+    line = line
+      .replace(/^[-*•]\s*/, '')
+      .replace(/^\d+[.)]\s*/, '')
+      .replace(/^提交信息[:：]\s*/, '')
+      .replace(/^["'`“”]+|["'`“”]+$/g, '')
+      .trim()
+    if (!line) continue
+    // 过滤 API 报错等非提交信息文本
+    if (/^(api\s*error|error|错误)[:：\s]/i.test(line)) continue
+    if (!/^[a-zA-Z]+(?:\([^)]*\))?!?[:：]\s*\S/.test(line)) continue
+    return line.length > 100 ? line.slice(0, 100) : line
+  }
+  return null
 }
 
 const COMMIT_MESSAGE_TIMEOUT_MS = 20_000
@@ -600,6 +607,7 @@ async function generateCommitMessage(
         permissionMode: 'default',
         allowedTools: [],
         maxTurns: 1,
+        model: store.getIndex().lastModel || undefined,
         persistSession: false,
         settingSources: [],
         systemPrompt: '你是一个只返回单行 git 提交信息的助手。不要调用任何工具。',
@@ -610,7 +618,12 @@ async function generateCommitMessage(
     })
     for await (const msg of q) {
       if (msg.type === 'result') {
-        return msg.subtype === 'success' ? cleanGeneratedCommitMessage(msg.result) : null
+        if (msg.subtype !== 'success' || msg.is_error) {
+          // SDK 会把 API 错误（如 403）放在 success result 的 result 字段里，需按 is_error 判断
+          console.warn('[git] 生成提交信息失败，使用默认信息', msg.subtype === 'success' ? msg.result : msg.subtype)
+          return null
+        }
+        return cleanGeneratedCommitMessage(msg.result)
       }
     }
     return null
