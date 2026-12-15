@@ -6,6 +6,7 @@ import {
   activeRunning,
   activeWorkspace,
   loadSkills,
+  loadWorkspaceFiles,
   sendMessage,
   state,
   stopSession
@@ -14,6 +15,7 @@ import {
 const emit = defineEmits<{ (e: 'sent'): void }>()
 
 const textareaRef = ref<HTMLTextAreaElement | null>(null)
+const mirrorRef = ref<HTMLElement | null>(null)
 const menuRef = ref<HTMLElement | null>(null)
 const menuListRef = ref<HTMLElement | null>(null)
 
@@ -29,6 +31,65 @@ const text = computed<string>({
 
 const canSend = computed(() => text.value.trim().length > 0 && !activeRunning.value)
 
+const caret = ref(0)
+
+function syncCaret(): void {
+  const el = textareaRef.value
+  if (!el) return
+  caret.value = el.selectionStart ?? 0
+}
+
+/** 镜像层使用的文本（输入法组词期间也能实时显示） */
+const mirrorText = ref('')
+
+function syncScroll(): void {
+  const el = textareaRef.value
+  const mirror = mirrorRef.value
+  if (el && mirror) mirror.scrollTop = el.scrollTop
+}
+
+function onInput(event: Event): void {
+  const el = event.target as HTMLTextAreaElement
+  mirrorText.value = el.value
+  syncCaret()
+  void nextTick(resize)
+}
+
+interface TextSegment {
+  text: string
+  mention: boolean
+}
+
+const fileSet = computed<Set<string>>(
+  () => new Set(workspaceId.value ? state.files[workspaceId.value] ?? [] : [])
+)
+
+/** 把文本按 @文件路径 拆成片段，用于镜像层高亮已引用的文件 */
+const mentionSegments = computed<TextSegment[]>(() => {
+  const value = mirrorText.value
+  if (!value) return []
+  const files = fileSet.value
+  if (files.size === 0) return [{ text: value, mention: false }]
+  const segments: TextSegment[] = []
+  const regex = /(^|\s)(@[^\s]+)/g
+  let lastIndex = 0
+  let match: RegExpExecArray | null
+  while ((match = regex.exec(value)) !== null) {
+    const token = match[2]
+    if (!files.has(token.slice(1))) continue
+    const tokenStart = match.index + match[1].length
+    if (tokenStart > lastIndex) {
+      segments.push({ text: value.slice(lastIndex, tokenStart), mention: false })
+    }
+    segments.push({ text: token, mention: true })
+    lastIndex = tokenStart + token.length
+  }
+  if (lastIndex < value.length) {
+    segments.push({ text: value.slice(lastIndex), mention: false })
+  }
+  return segments
+})
+
 /** 输入框整段内容为 `/xxx`（不含空白）时触发技能菜单 */
 const slashQuery = computed<string | null>(() => {
   const value = text.value
@@ -38,12 +99,42 @@ const slashQuery = computed<string | null>(() => {
   return rest
 })
 
+interface FileTrigger {
+  /** `@` 在文本中的起始位置 */
+  start: number
+  /** 触发词结束位置（当前光标） */
+  end: number
+  /** `@` 之后已输入的内容 */
+  query: string
+}
+
+/** 光标处正在输入的 `@xxx` 触发词 */
+const fileTrigger = computed<FileTrigger | null>(() => {
+  const value = text.value
+  const pos = Math.min(Math.max(caret.value, 0), value.length)
+  const before = value.slice(0, pos)
+  const match = /(?:^|\s)@([^\s@]*)$/.exec(before)
+  if (!match) return null
+  const start = pos - match[1].length - 1
+  return { start, end: pos, query: match[1] }
+})
+
+const fileQuery = computed<string | null>(() => fileTrigger.value?.query ?? null)
+
 const dismissedQuery = ref<string | null>(null)
+const dismissedFileQuery = ref<string | null>(null)
 const activeIndex = ref(0)
 
-const showMenu = computed(
+const showSlash = computed(
   () => slashQuery.value !== null && dismissedQuery.value !== slashQuery.value
 )
+const showFiles = computed(
+  () =>
+    !showSlash.value &&
+    fileTrigger.value !== null &&
+    dismissedFileQuery.value !== fileTrigger.value.query
+)
+const menuOpen = computed(() => showSlash.value || showFiles.value)
 
 const allSkills = computed<SlashCommandInfo[]>(() =>
   workspaceId.value ? state.skills[workspaceId.value] ?? [] : []
@@ -80,6 +171,43 @@ const filteredSkills = computed<SlashCommandInfo[]>(() => {
   return scored.map((s) => s.cmd)
 })
 
+const FILE_MATCH_LIMIT = 200
+
+const allFiles = computed<string[]>(() =>
+  workspaceId.value ? state.files[workspaceId.value] ?? [] : []
+)
+const loadingFiles = computed(
+  () => workspaceId.value ? Boolean(state.filesLoading[workspaceId.value]) : false
+)
+
+const filteredFiles = computed<string[]>(() => {
+  const q = (fileTrigger.value?.query ?? '').trim().toLowerCase()
+  const list = allFiles.value
+  if (!q) return list.slice(0, FILE_MATCH_LIMIT)
+  const scored: Array<{ path: string; rank: number }> = []
+  for (const p of list) {
+    const lower = p.toLowerCase()
+    const base = lower.slice(lower.lastIndexOf('/') + 1)
+    let rank = -1
+    if (base === q) rank = 0
+    else if (base.startsWith(q)) rank = 1
+    else if (lower.startsWith(q)) rank = 2
+    else if (base.includes(q)) rank = 3
+    else if (lower.includes(q)) rank = 4
+    if (rank >= 0) scored.push({ path: p, rank })
+  }
+  scored.sort(
+    (a, b) => a.rank - b.rank || a.path.length - b.path.length || a.path.localeCompare(b.path)
+  )
+  return scored.slice(0, FILE_MATCH_LIMIT).map((s) => s.path)
+})
+
+const menuCount = computed(() => {
+  if (showSlash.value) return filteredSkills.value.length
+  if (showFiles.value) return filteredFiles.value.length
+  return 0
+})
+
 function sourceLabel(cmd: SlashCommandInfo): string {
   if (cmd.source) {
     const map: Record<string, string> = {
@@ -98,6 +226,7 @@ function resize(): void {
   if (!el) return
   el.style.height = 'auto'
   el.style.height = `${Math.min(el.scrollHeight, 220)}px`
+  syncScroll()
 }
 
 function chooseSkill(cmd: SlashCommandInfo): void {
@@ -109,13 +238,48 @@ function chooseSkill(cmd: SlashCommandInfo): void {
       el.focus()
       const pos = el.value.length
       el.setSelectionRange(pos, pos)
+      caret.value = pos
     }
     resize()
   })
 }
 
+function chooseFile(path: string): void {
+  const trigger = fileTrigger.value
+  if (!trigger) return
+  const insert = `@${path} `
+  const value = text.value
+  text.value = value.slice(0, trigger.start) + insert + value.slice(trigger.end)
+  dismissedFileQuery.value = null
+  const nextPos = trigger.start + insert.length
+  void nextTick(() => {
+    const el = textareaRef.value
+    if (el) {
+      el.focus()
+      el.setSelectionRange(nextPos, nextPos)
+    }
+    caret.value = nextPos
+    resize()
+  })
+}
+
+function chooseCurrent(): void {
+  if (showSlash.value) {
+    const current = filteredSkills.value[activeIndex.value]
+    if (current) chooseSkill(current)
+  } else if (showFiles.value) {
+    const current = filteredFiles.value[activeIndex.value]
+    if (current) chooseFile(current)
+  }
+}
+
+function dismissMenu(): void {
+  if (showSlash.value) dismissedQuery.value = slashQuery.value
+  else if (showFiles.value) dismissedFileQuery.value = fileTrigger.value?.query ?? ''
+}
+
 function moveActive(delta: number): void {
-  const len = filteredSkills.value.length
+  const len = menuCount.value
   if (len === 0) return
   activeIndex.value = (activeIndex.value + delta + len) % len
 }
@@ -144,7 +308,7 @@ function onKeydown(event: KeyboardEvent): void {
   // 中文输入法组词中不拦截按键
   if (event.isComposing || event.keyCode === 229) return
 
-  if (showMenu.value) {
+  if (menuOpen.value) {
     if (event.key === 'ArrowDown') {
       event.preventDefault()
       moveActive(1)
@@ -157,19 +321,17 @@ function onKeydown(event: KeyboardEvent): void {
     }
     if (event.key === 'Escape') {
       event.preventDefault()
-      dismissedQuery.value = slashQuery.value
+      dismissMenu()
       return
     }
     if (event.key === 'Tab' && !event.shiftKey) {
       event.preventDefault()
-      const current = filteredSkills.value[activeIndex.value]
-      if (current) chooseSkill(current)
+      chooseCurrent()
       return
     }
     if (event.key === 'Enter' && !event.shiftKey) {
       event.preventDefault()
-      const current = filteredSkills.value[activeIndex.value]
-      if (current) chooseSkill(current)
+      chooseCurrent()
       return
     }
   }
@@ -185,8 +347,13 @@ watch(slashQuery, () => {
   if (dismissedQuery.value !== null) dismissedQuery.value = null
 })
 
-watch(filteredSkills, (list) => {
-  if (activeIndex.value >= list.length) activeIndex.value = 0
+watch(fileQuery, () => {
+  activeIndex.value = 0
+  if (dismissedFileQuery.value !== null) dismissedFileQuery.value = null
+})
+
+watch([filteredSkills, filteredFiles], () => {
+  if (activeIndex.value >= menuCount.value) activeIndex.value = 0
 })
 
 watch(activeIndex, async (idx) => {
@@ -195,21 +362,32 @@ watch(activeIndex, async (idx) => {
   el?.scrollIntoView({ block: 'nearest' })
 })
 
-watch(showMenu, (open) => {
+watch(showSlash, (open) => {
   if (open && workspaceId.value) void loadSkills(workspaceId.value, true)
+})
+
+watch(showFiles, (open) => {
+  if (open && workspaceId.value) void loadWorkspaceFiles(workspaceId.value, true)
 })
 
 watch(
   workspaceId,
   (id) => {
-    if (id) void loadSkills(id)
+    if (!id) return
+    void loadSkills(id)
+    void loadWorkspaceFiles(id)
   },
   { immediate: true }
 )
 
-watch(text, () => {
-  void nextTick(resize)
-})
+watch(
+  text,
+  (value) => {
+    mirrorText.value = value
+    void nextTick(resize)
+  },
+  { immediate: true }
+)
 
 watch(sessionId, () => {
   void nextTick(() => {
@@ -220,12 +398,12 @@ watch(sessionId, () => {
 
 // 点击菜单和输入框之外的地方时关闭提示框
 function onDocumentMouseDown(event: MouseEvent): void {
-  if (!showMenu.value) return
+  if (!menuOpen.value) return
   const target = event.target as Node | null
   if (!target) return
   if (menuRef.value?.contains(target)) return
   if (textareaRef.value?.contains(target)) return
-  dismissedQuery.value = slashQuery.value
+  dismissMenu()
 }
 
 onMounted(() => {
@@ -242,12 +420,20 @@ onBeforeUnmount(() => {
 <template>
   <div class="composer-wrap">
     <Transition name="slash-pop">
-      <div v-if="showMenu" ref="menuRef" class="slash-menu" role="listbox" aria-label="技能与命令">
+      <div
+        v-if="menuOpen"
+        ref="menuRef"
+        class="slash-menu"
+        role="listbox"
+        :aria-label="showSlash ? '技能与命令' : '引用文件'"
+      >
         <div class="slash-menu-head">
-          <span>技能与命令</span>
-          <span v-if="loadingSkills" class="slash-loading">加载中…</span>
+          <span>{{ showSlash ? '技能与命令' : '引用文件' }}</span>
+          <span v-if="showSlash ? loadingSkills : loadingFiles" class="slash-loading">
+            加载中…
+          </span>
         </div>
-        <div v-if="filteredSkills.length > 0" ref="menuListRef" class="slash-list">
+        <div v-if="showSlash && filteredSkills.length > 0" ref="menuListRef" class="slash-list">
           <button
             v-for="(cmd, idx) in filteredSkills"
             :key="cmd.name"
@@ -269,22 +455,58 @@ onBeforeUnmount(() => {
             </span>
           </button>
         </div>
+        <div
+          v-else-if="showFiles && filteredFiles.length > 0"
+          ref="menuListRef"
+          class="slash-list"
+        >
+          <button
+            v-for="(path, idx) in filteredFiles"
+            :key="path"
+            type="button"
+            class="slash-item"
+            :class="{ active: idx === activeIndex }"
+            role="option"
+            :aria-selected="idx === activeIndex"
+            :title="path"
+            @mousedown.prevent
+            @mouseenter="activeIndex = idx"
+            @click="chooseFile(path)"
+          >
+            <span class="slash-item-main">
+              <span class="slash-name file-name">@{{ path }}</span>
+            </span>
+          </button>
+        </div>
         <div v-else class="slash-empty">
-          {{ loadingSkills ? '正在加载技能…' : '没有匹配的技能' }}
+          <template v-if="showSlash">
+            {{ loadingSkills ? '正在加载技能…' : '没有匹配的技能' }}
+          </template>
+          <template v-else>
+            {{ loadingFiles ? '正在加载文件…' : '没有匹配的文件' }}
+          </template>
         </div>
         <div class="slash-menu-foot">↑↓ 选择 · Tab / Enter 确认 · Esc 关闭</div>
       </div>
     </Transition>
     <div class="composer" :class="{ focused: false }">
-      <textarea
-        ref="textareaRef"
-        v-model="text"
-        class="composer-input"
-        rows="1"
-        placeholder="输入消息，让 Claude 在工作区中执行任务…（输入 / 选择技能）"
-        spellcheck="false"
-        @keydown="onKeydown"
-      ></textarea>
+      <div class="composer-input-wrap">
+        <div ref="mirrorRef" class="composer-mirror" aria-hidden="true"><span v-for="(seg, idx) in mentionSegments" :key="idx" class="mirror-seg" :class="{ 'mention-token': seg.mention }">{{ seg.text }}</span><span>&#8203;</span></div>
+        <textarea
+          ref="textareaRef"
+          v-model="text"
+          class="composer-input"
+          rows="1"
+          placeholder="输入消息，让 Claude 在工作区中执行任务…（/ 选择技能，@ 引用文件）"
+          spellcheck="false"
+          @input="onInput"
+          @scroll="syncScroll"
+          @click="syncCaret"
+          @keyup="syncCaret"
+          @select="syncCaret"
+          @keydown="onKeydown"
+        ></textarea>
+      </div>
       <div class="composer-actions">
         <button
           v-if="activeRunning"
@@ -306,7 +528,7 @@ onBeforeUnmount(() => {
       </div>
     </div>
     <div class="composer-footer">
-      <span class="hint">Enter 发送 · Shift+Enter 换行 · / 调用技能</span>
+      <span class="hint">Enter 发送 · Shift+Enter 换行 · / 技能 · @ 文件</span>
       <span v-if="activeWorkspace" class="cwd" :title="activeWorkspace.path">
         <Folder :size="12" />
         <span class="cwd-path">{{ activeWorkspace.path }}</span>
@@ -392,6 +614,16 @@ onBeforeUnmount(() => {
   flex-shrink: 0;
 }
 
+.slash-name.file-name {
+  flex: 1;
+  min-width: 0;
+  font-weight: 500;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .slash-args {
   font-family: var(--font-mono);
   font-size: 11px;
@@ -470,22 +702,70 @@ onBeforeUnmount(() => {
   border-color: var(--accent-ring);
 }
 
-.composer-input {
+.composer-input-wrap {
+  position: relative;
   flex: 1;
+  min-width: 0;
+}
+
+.composer-mirror,
+.composer-input {
+  width: 100%;
   min-height: 24px;
   max-height: 220px;
-  border: none;
-  outline: none;
-  background: transparent;
-  resize: none;
+  font-family: inherit;
   font-size: 14px;
   line-height: 1.6;
+  letter-spacing: normal;
+  padding: 3px 6px;
+  border: none;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+  word-break: break-word;
+  box-sizing: border-box;
+}
+
+.composer-mirror {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  user-select: none;
   color: var(--text);
-  padding: 3px 0;
+}
+
+.mention-token {
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+  border-radius: 4px;
+  box-shadow: 0 0 0 1px var(--accent-border);
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+
+.composer-input {
+  position: relative;
+  z-index: 1;
+  display: block;
+  height: auto;
+  overflow-y: auto;
+  background: transparent;
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+  caret-color: var(--text);
+  resize: none;
+  outline: none;
 }
 
 .composer-input::placeholder {
   color: var(--text-muted);
+  -webkit-text-fill-color: var(--text-muted);
+}
+
+.composer-input::selection {
+  background: var(--accent-border);
+  color: transparent;
+  -webkit-text-fill-color: transparent;
 }
 
 .composer-actions {

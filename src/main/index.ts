@@ -1,5 +1,6 @@
 import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeTheme, shell } from 'electron'
-import { execFileSync } from 'node:child_process'
+import { execFile, execFileSync } from 'node:child_process'
+import { promisify } from 'node:util'
 import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -146,6 +147,100 @@ const SKILLS_TTL_MS = 30_000
 const SKILLS_TIMEOUT_MS = 15_000
 const skillsCache = new Map<string, { at: number; commands: SlashCommandInfo[] }>()
 const skillsInflight = new Map<string, Promise<SlashCommandInfo[]>>()
+
+const execFileAsync = promisify(execFile)
+
+const FILE_LIST_LIMIT = 20000
+const FILES_TTL_MS = 10_000
+const filesCache = new Map<string, { at: number; files: string[] }>()
+const filesInflight = new Map<string, Promise<string[]>>()
+const SKIP_DIRS = new Set([
+  '.git',
+  'node_modules',
+  'dist',
+  'out',
+  'build',
+  'release',
+  'target',
+  '.next',
+  '.nuxt',
+  '.venv',
+  'venv',
+  '__pycache__',
+  '.idea',
+  '.vscode',
+  '.cache',
+  '.turbo',
+  'coverage'
+])
+
+async function walkWorkspaceFiles(root: string): Promise<string[]> {
+  const result: string[] = []
+  const queue: string[] = ['']
+  while (queue.length > 0 && result.length < FILE_LIST_LIMIT) {
+    const rel = queue.shift()!
+    const abs = rel ? path.join(root, rel) : root
+    let entries: fs.Dirent[]
+    try {
+      entries = await fs.promises.readdir(abs, { withFileTypes: true })
+    } catch {
+      continue
+    }
+    for (const entry of entries) {
+      const childRel = rel ? `${rel}/${entry.name}` : entry.name
+      if (entry.isDirectory()) {
+        if (SKIP_DIRS.has(entry.name) || entry.name.startsWith('.')) continue
+        queue.push(childRel)
+      } else if (entry.isFile()) {
+        result.push(childRel)
+        if (result.length >= FILE_LIST_LIMIT) break
+      }
+    }
+  }
+  return result.sort()
+}
+
+async function scanWorkspaceFiles(workspacePath: string): Promise<string[]> {
+  if (!fs.existsSync(workspacePath)) return []
+  try {
+    const { stdout } = await execFileAsync(
+      'git',
+      ['-C', workspacePath, 'ls-files', '--cached', '--others', '--exclude-standard', '-z'],
+      { encoding: 'utf8', timeout: 5000, maxBuffer: 32 * 1024 * 1024 }
+    )
+    return stdout
+      .split('\0')
+      .filter(Boolean)
+      .slice(0, FILE_LIST_LIMIT)
+  } catch {
+    // 非 git 仓库或 git 不可用，回退到目录遍历
+    return walkWorkspaceFiles(workspacePath)
+  }
+}
+
+function getWorkspaceFiles(workspacePath: string): Promise<string[]> {
+  const cached = filesCache.get(workspacePath)
+  if (cached && Date.now() - cached.at < FILES_TTL_MS) {
+    return Promise.resolve(cached.files)
+  }
+  const inflight = filesInflight.get(workspacePath)
+  if (inflight) return inflight
+
+  const task = scanWorkspaceFiles(workspacePath)
+    .then((files) => {
+      filesCache.set(workspacePath, { at: Date.now(), files })
+      return files
+    })
+    .catch((err) => {
+      console.warn('[files] 加载文件列表失败', err)
+      return cached?.files ?? []
+    })
+    .finally(() => {
+      filesInflight.delete(workspacePath)
+    })
+  filesInflight.set(workspacePath, task)
+  return task
+}
 
 function normalizeCommands(raw: unknown[]): SlashCommandInfo[] {
   const byName = new Map<string, SlashCommandInfo>()
@@ -396,6 +491,12 @@ function registerIpc(): void {
     const workspace = store.getIndex().workspaces.find((w) => w.id === workspaceId)
     if (!workspace) return Promise.resolve([])
     return getWorkspaceCommands(workspace.path)
+  })
+
+  ipcMain.handle('files:list', ({ }, workspaceId: string): Promise<string[]> => {
+    const workspace = store.getIndex().workspaces.find((w) => w.id === workspaceId)
+    if (!workspace) return Promise.resolve([])
+    return getWorkspaceFiles(workspace.path)
   })
 }
 

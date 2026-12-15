@@ -33,6 +33,7 @@ export interface ElectronApi {
   copyText(text: string): Promise<void>
   setTheme(source: import('./types').ThemeSource): Promise<void>
   listSkills(workspaceId: string): Promise<SlashCommandInfo[]>
+  listFiles(workspaceId: string): Promise<string[]>
   onSessionState(cb: (patch: SessionPatch) => void): () => void
   onSessionMessages(cb: (update: MessagesUpdate) => void): () => void
   onSessionDeleted(cb: (payload: { sessionId: string }) => void): () => void

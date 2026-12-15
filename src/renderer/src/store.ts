@@ -32,6 +32,8 @@ interface AppState {
   usage: UsageEntry[]
   skills: Record<string, SlashCommandInfo[]>
   skillsLoading: Record<string, boolean>
+  files: Record<string, string[]>
+  filesLoading: Record<string, boolean>
 }
 
 export const state = reactive<AppState>({
@@ -54,7 +56,9 @@ export const state = reactive<AppState>({
   toast: null,
   usage: [],
   skills: {},
-  skillsLoading: {}
+  skillsLoading: {},
+  files: {},
+  filesLoading: {}
 })
 
 let toastTimer: ReturnType<typeof setTimeout> | null = null
@@ -377,6 +381,21 @@ export async function loadSkills(workspaceId: string, force = false): Promise<vo
     if (!state.skills[workspaceId]) state.skills[workspaceId] = []
   } finally {
     state.skillsLoading[workspaceId] = false
+  }
+}
+
+export async function loadWorkspaceFiles(workspaceId: string, force = false): Promise<void> {
+  if (!workspaceId || state.filesLoading[workspaceId]) return
+  if (!force && state.files[workspaceId]) return
+  state.filesLoading[workspaceId] = true
+  try {
+    const list = await window.api.listFiles(workspaceId)
+    state.files[workspaceId] = Array.isArray(list) ? list : []
+  } catch (err) {
+    console.warn('[files] 加载文件列表失败', err)
+    if (!state.files[workspaceId]) state.files[workspaceId] = []
+  } finally {
+    state.filesLoading[workspaceId] = false
   }
 }
 
