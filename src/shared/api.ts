@@ -22,6 +22,8 @@ export interface ElectronApi {
   init(): Promise<InitData>
   addWorkspace(path?: string): Promise<Workspace | null>
   listRecentWorkspaces(): Promise<RecentWorkspace[]>
+  reorderWorkspaces(orderedIds: string[]): Promise<void>
+  reorderSessions(workspaceId: string, orderedIds: string[]): Promise<void>
   removeWorkspace(id: string): Promise<{ sessionIds: string[] }>
   createSession(workspaceId: string): Promise<SessionState>
   deleteSession(id: string): Promise<void>

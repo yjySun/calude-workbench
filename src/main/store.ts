@@ -29,7 +29,26 @@ export class Store {
     this.sessionsDir = path.join(userDataDir, 'sessions')
     fs.mkdirSync(this.sessionsDir, { recursive: true })
     this.index = this.readIndex()
+    if (this.index.sessionOrderVersion !== 1) this.migrateSessionOrder()
     this.usageEntries = this.readUsage()
+  }
+
+  /** 旧数据没有排序值：按最近更新顺序初始化 order，保持原有展示顺序 */
+  private migrateSessionOrder(): void {
+    const groups = new Map<string, SessionMeta[]>()
+    for (const session of this.index.sessions) {
+      const list = groups.get(session.workspaceId) ?? []
+      list.push(session)
+      groups.set(session.workspaceId, list)
+    }
+    for (const list of groups.values()) {
+      list.sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))
+      list.forEach((session, idx) => {
+        session.order = idx
+      })
+    }
+    this.index.sessionOrderVersion = 1
+    this.writeIndex()
   }
 
   private get indexPath(): string {
@@ -53,10 +72,12 @@ export class Store {
         sessions: Array.isArray(parsed.sessions) ? parsed.sessions : [],
         lastActiveSessionId: parsed.lastActiveSessionId,
         lastModel: typeof parsed.lastModel === 'string' ? parsed.lastModel : undefined,
-        recentWorkspaces
+        recentWorkspaces,
+        sessionOrderVersion:
+          typeof parsed.sessionOrderVersion === 'number' ? parsed.sessionOrderVersion : undefined
       }
     } catch {
-      return { workspaces: [], sessions: [], recentWorkspaces: [] }
+      return { workspaces: [], sessions: [], recentWorkspaces: [], sessionOrderVersion: 1 }
     }
   }
 
@@ -75,6 +96,21 @@ export class Store {
 
   addWorkspace(workspace: Workspace): void {
     this.index.workspaces.push(workspace)
+    this.writeIndex()
+  }
+
+  reorderWorkspaces(orderedIds: string[]): void {
+    const byId = new Map(this.index.workspaces.map((w) => [w.id, w]))
+    const next: Workspace[] = []
+    for (const id of orderedIds) {
+      const ws = byId.get(id)
+      if (ws) {
+        next.push(ws)
+        byId.delete(id)
+      }
+    }
+    for (const ws of byId.values()) next.push(ws)
+    this.index.workspaces = next
     this.writeIndex()
   }
 
@@ -104,7 +140,30 @@ export class Store {
   }
 
   addSession(meta: SessionMeta): void {
+    // 新会话排在所属工作区最前面，保持「最新对话在最上」的默认体验
+    const orders = this.index.sessions
+      .filter((s) => s.workspaceId === meta.workspaceId)
+      .map((s) => s.order ?? 0)
+    meta.order = orders.length > 0 ? Math.min(...orders) - 1 : 0
     this.index.sessions.push(meta)
+    this.writeIndex()
+  }
+
+  reorderSessions(workspaceId: string, orderedIds: string[]): void {
+    const workspaceSessions = this.index.sessions.filter((s) => s.workspaceId === workspaceId)
+    const byId = new Map(workspaceSessions.map((s) => [s.id, s]))
+    let order = 0
+    const seen = new Set<string>()
+    for (const id of orderedIds) {
+      const session = byId.get(id)
+      if (!session || seen.has(id)) continue
+      session.order = order++
+      seen.add(id)
+    }
+    for (const session of workspaceSessions) {
+      if (seen.has(session.id)) continue
+      session.order = order++
+    }
     this.writeIndex()
   }
 

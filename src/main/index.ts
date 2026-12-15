@@ -458,6 +458,10 @@ function registerIpc(): void {
 
   ipcMain.handle('workspace:recent', () => store.getRecentWorkspaces())
 
+  ipcMain.handle('workspace:reorder', ({ }, orderedIds: string[]) => {
+    store.reorderWorkspaces(Array.isArray(orderedIds) ? orderedIds : [])
+  })
+
   ipcMain.handle('workspace:remove', ({ }, workspaceId: string) => {
     const index = store.getIndex()
     const sessionIds = index.sessions.filter((s) => s.workspaceId === workspaceId).map((s) => s.id)
@@ -484,6 +488,14 @@ function registerIpc(): void {
     store.setLastActiveSession(meta.id)
     return { ...meta, running: false }
   })
+
+  ipcMain.handle(
+    'session:reorder',
+    ({ }, payload: { workspaceId: string; orderedIds: string[] }) => {
+      if (!payload?.workspaceId || !Array.isArray(payload.orderedIds)) return
+      store.reorderSessions(payload.workspaceId, payload.orderedIds)
+    }
+  )
 
   ipcMain.handle('session:delete', ({ }, sessionId: string) => {
     closeRuntime(sessionId)

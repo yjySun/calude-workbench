@@ -355,6 +355,37 @@ export async function listRecentWorkspaces(): Promise<RecentWorkspace[]> {
   }
 }
 
+export async function reorderWorkspaces(orderedIds: string[]): Promise<void> {
+  const byId = new Map(state.workspaces.map((w) => [w.id, w]))
+  const next: Workspace[] = []
+  for (const id of orderedIds) {
+    const ws = byId.get(id)
+    if (ws) {
+      next.push(ws)
+      byId.delete(id)
+    }
+  }
+  for (const ws of byId.values()) next.push(ws)
+  state.workspaces = next
+  try {
+    await window.api.reorderWorkspaces(orderedIds)
+  } catch (err) {
+    showToast(cleanErrorMessage(err))
+  }
+}
+
+export async function reorderSessions(workspaceId: string, orderedIds: string[]): Promise<void> {
+  orderedIds.forEach((id, idx) => {
+    const session = state.sessions[id]
+    if (session && session.workspaceId === workspaceId) session.order = idx
+  })
+  try {
+    await window.api.reorderSessions(workspaceId, orderedIds)
+  } catch (err) {
+    showToast(cleanErrorMessage(err))
+  }
+}
+
 export async function removeWorkspace(workspaceId: string): Promise<void> {
   try {
     await window.api.removeWorkspace(workspaceId)
@@ -479,7 +510,12 @@ export async function loadWorkspaceFiles(workspaceId: string, force = false): Pr
 export function sessionsOfWorkspace(workspaceId: string): SessionState[] {
   return Object.values(state.sessions)
     .filter((s) => s.workspaceId === workspaceId && !s.archived)
-    .sort((a, b) => b.updatedAt - a.updatedAt)
+    .sort((a, b) => {
+      const ao = a.order ?? Number.MAX_SAFE_INTEGER
+      const bo = b.order ?? Number.MAX_SAFE_INTEGER
+      if (ao !== bo) return ao - bo
+      return b.updatedAt - a.updatedAt
+    })
 }
 
 export function archivedSessions(): SessionState[] {

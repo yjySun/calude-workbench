@@ -21,6 +21,8 @@ import {
   deleteSession,
   listRecentWorkspaces,
   removeWorkspace,
+  reorderSessions,
+  reorderWorkspaces,
   selectSession,
   sessionsOfWorkspace,
   setSessionArchived,
@@ -286,6 +288,125 @@ function onSelectSession(sessionId: string): void {
   state.searchQuery = ''
   void selectSession(sessionId)
 }
+
+/* 拖拽排序：项目（工作区）与会话各自在同一层级内上下拖动 */
+type DragKind = 'workspace' | 'session'
+
+const dragKind = ref<DragKind | null>(null)
+const draggingWorkspaceId = ref<string | null>(null)
+const draggingSessionId = ref<string | null>(null)
+const draggingSessionWorkspaceId = ref<string | null>(null)
+const dropWorkspace = ref<{ id: string; position: 'before' | 'after' } | null>(null)
+const dropSession = ref<{ id: string; position: 'before' | 'after' } | null>(null)
+
+function resetDrag(): void {
+  dragKind.value = null
+  draggingWorkspaceId.value = null
+  draggingSessionId.value = null
+  draggingSessionWorkspaceId.value = null
+  dropWorkspace.value = null
+  dropSession.value = null
+}
+
+function moveId(
+  ids: string[],
+  dragId: string,
+  targetId: string,
+  position: 'before' | 'after'
+): string[] {
+  const without = ids.filter((id) => id !== dragId)
+  const targetIdx = without.indexOf(targetId)
+  if (targetIdx < 0) return ids
+  without.splice(position === 'before' ? targetIdx : targetIdx + 1, 0, dragId)
+  return without
+}
+
+function dropPosition(e: DragEvent, el: Element): 'before' | 'after' {
+  const rect = el.getBoundingClientRect()
+  return e.clientY < rect.top + rect.height / 2 ? 'before' : 'after'
+}
+
+function onWorkspaceDragStart(e: DragEvent, ws: Workspace): void {
+  if (e.target instanceof Element && e.target.closest('button')) {
+    e.preventDefault()
+    return
+  }
+  dragKind.value = 'workspace'
+  draggingWorkspaceId.value = ws.id
+  dropWorkspace.value = null
+  if (e.dataTransfer) {
+    e.dataTransfer.effectAllowed = 'move'
+    e.dataTransfer.setData('text/plain', ws.id)
+  }
+}
+
+function onWorkspaceDragOver(e: DragEvent, ws: Workspace): void {
+  if (dragKind.value !== 'workspace' || draggingWorkspaceId.value === ws.id) return
+  e.preventDefault()
+  const wrapper = e.currentTarget as HTMLElement
+  const header = wrapper.querySelector('.ws-header') ?? wrapper
+  dropWorkspace.value = { id: ws.id, position: dropPosition(e, header) }
+}
+
+function onWorkspaceDrop(e: DragEvent, ws: Workspace): void {
+  if (dragKind.value !== 'workspace') return
+  e.preventDefault()
+  const dragId = draggingWorkspaceId.value
+  const target = dropWorkspace.value
+  resetDrag()
+  if (!dragId || !target) return
+  const ids = state.workspaces.map((w) => w.id)
+  const next = moveId(ids, dragId, ws.id, target.position)
+  if (next.join('|') !== ids.join('|')) void reorderWorkspaces(next)
+}
+
+function onSessionDragStart(e: DragEvent, session: SessionState): void {
+  if (e.target instanceof Element && e.target.closest('button')) {
+    e.preventDefault()
+    return
+  }
+  e.stopPropagation()
+  dragKind.value = 'session'
+  draggingSessionId.value = session.id
+  draggingSessionWorkspaceId.value = session.workspaceId
+  dropSession.value = null
+  if (e.dataTransfer) {
+    e.dataTransfer.effectAllowed = 'move'
+    e.dataTransfer.setData('text/plain', session.id)
+  }
+}
+
+function onSessionDragOver(e: DragEvent, session: SessionState): void {
+  if (
+    dragKind.value !== 'session' ||
+    draggingSessionWorkspaceId.value !== session.workspaceId ||
+    draggingSessionId.value === session.id
+  ) {
+    return
+  }
+  e.preventDefault()
+  e.stopPropagation()
+  const el = e.currentTarget as HTMLElement
+  dropSession.value = { id: session.id, position: dropPosition(e, el) }
+}
+
+function onSessionDrop(e: DragEvent, session: SessionState): void {
+  if (
+    dragKind.value !== 'session' ||
+    draggingSessionWorkspaceId.value !== session.workspaceId
+  ) {
+    return
+  }
+  e.preventDefault()
+  e.stopPropagation()
+  const dragId = draggingSessionId.value
+  const target = dropSession.value
+  resetDrag()
+  if (!dragId || !target) return
+  const ids = sessionsOfWorkspace(session.workspaceId).map((s) => s.id)
+  const next = moveId(ids, dragId, session.id, target.position)
+  if (next.join('|') !== ids.join('|')) void reorderSessions(session.workspaceId, next)
+}
 </script>
 
 <template>
@@ -415,8 +536,27 @@ function onSelectSession(sessionId: string): void {
         <p>没有找到匹配的会话。</p>
       </div>
 
-      <div v-for="ws in visibleWorkspaces" :key="ws.id" class="workspace">
-        <div class="ws-header" :title="ws.path">
+      <div
+        v-for="ws in visibleWorkspaces"
+        :key="ws.id"
+        class="workspace"
+        :class="{
+          'drag-source': dragKind === 'workspace' && draggingWorkspaceId === ws.id,
+          'drop-before':
+            dragKind === 'workspace' && dropWorkspace?.id === ws.id && dropWorkspace.position === 'before',
+          'drop-after':
+            dragKind === 'workspace' && dropWorkspace?.id === ws.id && dropWorkspace.position === 'after'
+        }"
+        @dragover="onWorkspaceDragOver($event, ws)"
+        @drop="onWorkspaceDrop($event, ws)"
+      >
+        <div
+          class="ws-header"
+          :title="ws.path"
+          :draggable="true"
+          @dragstart="onWorkspaceDragStart($event, ws)"
+          @dragend="resetDrag"
+        >
           <button class="chev" @click="toggleCollapse(ws.id)">
             <ChevronDown v-if="!isCollapsed(ws.id)" :size="13" />
             <ChevronRight v-else :size="13" />
@@ -451,8 +591,21 @@ function onSelectSession(sessionId: string): void {
             v-for="session in shownSessions(ws)"
             :key="session.id"
             class="session-item"
-            :class="{ active: state.activeSessionId === session.id, running: session.running }"
+            :class="{
+              active: state.activeSessionId === session.id,
+              running: session.running,
+              'drag-source': dragKind === 'session' && draggingSessionId === session.id,
+              'drop-before':
+                dragKind === 'session' && dropSession?.id === session.id && dropSession.position === 'before',
+              'drop-after':
+                dragKind === 'session' && dropSession?.id === session.id && dropSession.position === 'after'
+            }"
+            :draggable="true"
             @click="onSelectSession(session.id)"
+            @dragstart="onSessionDragStart($event, session)"
+            @dragover="onSessionDragOver($event, session)"
+            @drop="onSessionDrop($event, session)"
+            @dragend="resetDrag"
           >
             <span class="session-title">{{ session.title }}</span>
             <span v-if="session.running" class="running-spinner-wrap" title="正在执行" @click.stop>
@@ -850,7 +1003,34 @@ function onSelectSession(sessionId: string): void {
 }
 
 .workspace {
+  position: relative;
   margin-bottom: 6px;
+}
+
+.workspace.drag-source {
+  opacity: 0.45;
+}
+
+.workspace.drop-before::before,
+.workspace.drop-after::after {
+  content: '';
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--accent);
+  z-index: 2;
+  pointer-events: none;
+}
+
+/* 指示线画在条目内侧，避免第一个项目被滚动容器顶部裁掉 */
+.workspace.drop-before::before {
+  top: 0;
+}
+
+.workspace.drop-after::after {
+  bottom: 0;
 }
 
 .ws-header {
@@ -982,6 +1162,7 @@ function onSelectSession(sessionId: string): void {
 }
 
 .session-item {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 5px;
@@ -1009,6 +1190,30 @@ function onSelectSession(sessionId: string): void {
 
 .session-item.running {
   color: var(--text);
+}
+
+.session-item.drag-source {
+  opacity: 0.45;
+}
+
+.session-item.drop-before::before,
+.session-item.drop-after::after {
+  content: '';
+  position: absolute;
+  left: 2px;
+  right: 4px;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--accent);
+  pointer-events: none;
+}
+
+.session-item.drop-before::before {
+  top: 0;
+}
+
+.session-item.drop-after::after {
+  bottom: 0;
 }
 
 .running-spinner-wrap {

@@ -12,6 +12,9 @@ const api: ElectronApi = {
   init: () => ipcRenderer.invoke('app:init'),
   addWorkspace: (path?: string) => ipcRenderer.invoke('workspace:add', path),
   listRecentWorkspaces: () => ipcRenderer.invoke('workspace:recent'),
+  reorderWorkspaces: (orderedIds: string[]) => ipcRenderer.invoke('workspace:reorder', orderedIds),
+  reorderSessions: (workspaceId: string, orderedIds: string[]) =>
+    ipcRenderer.invoke('session:reorder', { workspaceId, orderedIds }),
   removeWorkspace: (id: string) => ipcRenderer.invoke('workspace:remove', id),
   createSession: (workspaceId: string) => ipcRenderer.invoke('session:create', workspaceId),
   deleteSession: (id: string) => ipcRenderer.invoke('session:delete', id),

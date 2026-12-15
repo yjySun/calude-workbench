@@ -28,6 +28,8 @@ export interface SessionMeta {
   claudeSessionId?: string
   model?: string
   permissionMode: PermissionMode
+  /** 在所属工作区内的手动排序值（升序） */
+  order?: number
   createdAt: number
   updatedAt: number
   archived?: boolean
@@ -119,6 +121,8 @@ export interface PersistedIndex {
   lastModel?: string
   /** 最近添加过的项目目录 */
   recentWorkspaces?: RecentWorkspace[]
+  /** 会话排序迁移版本（v1：按 updatedAt 初始化 order） */
+  sessionOrderVersion?: number
 }
 
 export interface SessionPatch {
