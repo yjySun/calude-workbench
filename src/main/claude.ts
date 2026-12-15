@@ -17,7 +17,8 @@ import type {
   PermissionRequest,
   SessionMeta,
   ThinkingBlock,
-  ToolUseBlock
+  ToolUseBlock,
+  UsageEntry
 } from '@shared/types'
 
 export interface RuntimeCallbacks {
@@ -26,6 +27,7 @@ export interface RuntimeCallbacks {
   onPersist(messages: ChatMessage[]): void
   onPermissionRequest(request: PermissionRequest): void
   onPermissionResolved(requestId: string): void
+  onUsage(entry: UsageEntry): void
 }
 
 export interface RuntimeOptions {
@@ -92,6 +94,11 @@ export class SessionRuntime {
   private interruptFallbackTimer: NodeJS.Timeout | null = null
   private interruptedByUser = false
 
+  /** SDK result 里的累计花费 / token，用于计算每轮增量 */
+  private cumCostUsd = 0
+  private cumTokens = 0
+  private cumTokensKnown = true
+
   constructor(options: RuntimeOptions) {
     this.sessionId = options.meta.id
     this.meta = { ...options.meta }
@@ -99,6 +106,30 @@ export class SessionRuntime {
     this.claudePath = options.claudePath
     this.messages = options.messages
     this.callbacks = options.callbacks
+
+    if (typeof options.meta.cumCostUsd === 'number') {
+      this.cumCostUsd = options.meta.cumCostUsd
+    } else {
+      // 兼容旧数据：旧版本消息里保存的是会话累计花费，取最大值作为基线
+      let legacyCum = 0
+      for (const m of options.messages) {
+        if (m.role === 'assistant' && m.tokens === undefined && typeof m.costUsd === 'number') {
+          legacyCum = Math.max(legacyCum, m.costUsd)
+        }
+      }
+      this.cumCostUsd = legacyCum
+    }
+    if (typeof options.meta.cumTokens === 'number') {
+      this.cumTokens = options.meta.cumTokens
+      this.cumTokensKnown = true
+    } else {
+      // 旧会话没有累计 token 基线，首次 result 用单轮 usage 近似
+      const hasLegacyUsage = options.messages.some(
+        (m) => m.role === 'assistant' && typeof m.costUsd === 'number' && m.tokens === undefined
+      )
+      this.cumTokens = 0
+      this.cumTokensKnown = !hasLegacyUsage
+    }
   }
 
   getMeta(): SessionMeta {
@@ -379,11 +410,20 @@ export class SessionRuntime {
       }
       const wasInterrupted = this.interruptedByUser
       this.interruptedByUser = false
+      const { turnCostUsd, turnTokens } = this.consumeResultUsage(record)
+      if ((turnCostUsd ?? 0) > 0 || (turnTokens ?? 0) > 0) {
+        this.callbacks.onUsage({
+          t: Date.now(),
+          costUsd: turnCostUsd ?? 0,
+          tokens: turnTokens ?? 0
+        })
+      }
+      const usageInfo = { costUsd: turnCostUsd, tokens: turnTokens }
       if (wasInterrupted) {
-        this.finishTurn({ stopReason: 'interrupted', isError: false })
+        this.finishTurn({ stopReason: 'interrupted', isError: false, ...usageInfo })
       } else {
         this.finishTurn({
-          costUsd: typeof record.total_cost_usd === 'number' ? record.total_cost_usd : undefined,
+          ...usageInfo,
           durationMs: typeof record.duration_ms === 'number' ? record.duration_ms : undefined,
           stopReason:
             (typeof record.stop_reason === 'string' && record.stop_reason) ||
@@ -567,6 +607,7 @@ export class SessionRuntime {
 
   private finishTurn(info: {
     costUsd?: number
+    tokens?: number
     durationMs?: number
     stopReason?: string
     isError?: boolean
@@ -586,6 +627,7 @@ export class SessionRuntime {
     }
     if (last) {
       if (info.costUsd !== undefined) last.costUsd = info.costUsd
+      if (info.tokens !== undefined) last.tokens = info.tokens
       if (info.durationMs !== undefined) last.durationMs = info.durationMs
       if (info.stopReason) last.stopReason = info.stopReason
       if (info.isError) last.isError = true
@@ -595,6 +637,49 @@ export class SessionRuntime {
     this.persistNow()
     this.flushNow()
     this.callbacks.onState(this.meta, this.running, this.lastError)
+  }
+
+  /**
+   * result 里的 total_cost_usd / modelUsage 是累计值（流式会话跨轮累加），
+   * 与上次基线相减得到本轮增量，并把新基线写回 meta 以便重启/恢复会话后继续正确统计。
+   */
+  private consumeResultUsage(record: Record<string, unknown>): {
+    turnCostUsd?: number
+    turnTokens?: number
+  } {
+    let turnCostUsd: number | undefined
+    let turnTokens: number | undefined
+
+    if (typeof record.total_cost_usd === 'number' && Number.isFinite(record.total_cost_usd)) {
+      const totalCost = record.total_cost_usd
+      let delta = totalCost - this.cumCostUsd
+      if (delta < -1e-9) delta = totalCost // /clear 等导致累计被重置
+      turnCostUsd = delta > 0 ? Math.round(delta * 1e6) / 1e6 : 0
+      this.cumCostUsd = totalCost
+      this.meta.cumCostUsd = totalCost
+    }
+
+    const { totalTokens, turnTokens: mainLoopTokens } = parseResultTokens(record)
+    if (totalTokens !== undefined) {
+      if (this.cumTokensKnown) {
+        let delta = totalTokens - this.cumTokens
+        if (delta < -1e-9) delta = totalTokens
+        turnTokens = Math.max(0, Math.round(delta))
+      } else {
+        // 旧会话缺少累计基线：首次用单轮 usage 近似，同时记录新基线
+        turnTokens = Math.max(0, Math.round(mainLoopTokens ?? 0))
+        this.cumTokensKnown = true
+      }
+      this.cumTokens = totalTokens
+      this.meta.cumTokens = totalTokens
+    } else if (mainLoopTokens !== undefined) {
+      turnTokens = Math.max(0, Math.round(mainLoopTokens))
+      this.cumTokens += turnTokens
+      this.meta.cumTokens = this.cumTokens
+      this.cumTokensKnown = true
+    }
+
+    return { turnCostUsd, turnTokens }
   }
 
   private findLastAssistant(fromIndex = 0): ChatMessage | undefined {
@@ -702,6 +787,47 @@ export class SessionRuntime {
     }
     this.callbacks.onPersist(this.messages)
   }
+}
+
+function parseResultTokens(record: Record<string, unknown>): {
+  totalTokens?: number
+  turnTokens?: number
+} {
+  let totalTokens: number | undefined
+  const modelUsage = record.modelUsage
+  if (modelUsage && typeof modelUsage === 'object') {
+    let sum = 0
+    let hasAny = false
+    for (const value of Object.values(modelUsage as Record<string, unknown>)) {
+      if (!value || typeof value !== 'object') continue
+      const mu = value as Record<string, unknown>
+      sum +=
+        numOrZero(mu.inputTokens) +
+        numOrZero(mu.outputTokens) +
+        numOrZero(mu.cacheReadInputTokens) +
+        numOrZero(mu.cacheCreationInputTokens)
+      hasAny = true
+    }
+    if (hasAny) totalTokens = sum
+  }
+
+  let turnTokens: number | undefined
+  const usage = record.usage
+  if (usage && typeof usage === 'object') {
+    const u = usage as Record<string, unknown>
+    const n =
+      numOrZero(u.input_tokens) +
+      numOrZero(u.output_tokens) +
+      numOrZero(u.cache_read_input_tokens) +
+      numOrZero(u.cache_creation_input_tokens)
+    if (n > 0) turnTokens = n
+  }
+
+  return { totalTokens, turnTokens }
+}
+
+function numOrZero(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value) ? value : 0
 }
 
 function summarizeTitle(text: string): string {

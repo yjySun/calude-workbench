@@ -37,7 +37,8 @@ const api: ElectronApi = {
   onSessionDeleted: (cb) => subscribe('session:deleted', cb),
   onWorkspaceRemoved: (cb) => subscribe('workspace:removed', cb),
   onPermissionRequest: (cb) => subscribe('permission:request', cb),
-  onPermissionResolved: (cb) => subscribe('permission:resolved', cb)
+  onPermissionResolved: (cb) => subscribe('permission:resolved', cb),
+  onUsageEntry: (cb) => subscribe('usage:entry', cb)
 }
 
 contextBridge.exposeInMainWorld('api', api)

@@ -17,6 +17,10 @@ export interface SessionMeta {
   createdAt: number
   updatedAt: number
   archived?: boolean
+  /** SDK 累计花费基线（用于计算每轮增量，勿在界面展示） */
+  cumCostUsd?: number
+  /** SDK 累计 token 基线（用于计算每轮增量，勿在界面展示） */
+  cumTokens?: number
 }
 
 export type ThemeSource = 'light' | 'dark' | 'system'
@@ -49,10 +53,21 @@ export interface ChatMessage {
   createdAt: number
   model?: string
   durationMs?: number
+  /** 本轮费用（美元，非累计） */
   costUsd?: number
+  /** 本轮 token 总数（含输入、输出与缓存） */
+  tokens?: number
   stopReason?: string
   isError?: boolean
   errorText?: string
+}
+
+/** 单轮对话的花费与 token 用量，用于按天/周统计 */
+export interface UsageEntry {
+  /** 该轮完成时的时间戳（毫秒） */
+  t: number
+  costUsd: number
+  tokens: number
 }
 
 export interface SessionState extends SessionMeta {
@@ -77,6 +92,7 @@ export interface InitData {
   claudePath: string | null
   appVersion: string
   lastActiveSessionId?: string
+  usage: UsageEntry[]
 }
 
 export interface PersistedIndex {

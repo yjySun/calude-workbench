@@ -40,6 +40,88 @@ onBeforeUnmount(() => {
   if (clock) clearInterval(clock)
 })
 
+function startOfDay(ts: number): number {
+  const d = new Date(ts)
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime()
+}
+
+/** 本地时区，周一为一周的开始 */
+function startOfWeek(ts: number): number {
+  const d = new Date(ts)
+  const offset = (d.getDay() + 6) % 7
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate() - offset).getTime()
+}
+
+const usageTotals = computed(() => {
+  const dayStart = startOfDay(now.value)
+  const weekStart = startOfWeek(now.value)
+  let todayCost = 0
+  let todayTokens = 0
+  let weekCost = 0
+  let weekTokens = 0
+  for (const entry of state.usage) {
+    if (entry.t < weekStart) continue
+    weekCost += entry.costUsd
+    weekTokens += entry.tokens
+    if (entry.t >= dayStart) {
+      todayCost += entry.costUsd
+      todayTokens += entry.tokens
+    }
+  }
+  return { todayCost, todayTokens, weekCost, weekTokens }
+})
+
+function formatUsd(value: number): string {
+  if (!Number.isFinite(value) || value <= 0) return '$0.00'
+  if (value < 0.01) return `$${value.toFixed(4)}`
+  if (value < 100) return `$${value.toFixed(2)}`
+  return `$${Math.round(value)}`
+}
+
+function formatTokens(value: number): string {
+  const n = Math.max(0, Math.round(value))
+  if (n < 1000) return `${n} tokens`
+  if (n < 1_000_000) {
+    const k = n / 1000
+    return `${k < 100 ? k.toFixed(1) : Math.round(k)}K tokens`
+  }
+  if (n < 1_000_000_000) {
+    const m = n / 1_000_000
+    return `${m < 100 ? m.toFixed(2) : Math.round(m)}M tokens`
+  }
+  return `${(n / 1_000_000_000).toFixed(2)}B tokens`
+}
+
+const usageRows = computed(() => {
+  const t = usageTotals.value
+  const hasWeek = t.weekCost > 0 || t.weekTokens > 0
+  const todayRatio = hasWeek
+    ? t.weekCost > 0
+      ? t.todayCost / t.weekCost
+      : t.weekTokens > 0
+        ? t.todayTokens / t.weekTokens
+        : 0
+    : 0
+  return [
+    {
+      key: 'today',
+      label: '今天',
+      cost: formatUsd(t.todayCost),
+      tokens: formatTokens(t.todayTokens),
+      pct: Math.min(100, Math.max(0, todayRatio * 100)),
+      tip: `今天：$${t.todayCost.toFixed(4)} · ${t.todayTokens.toLocaleString()} tokens`
+    },
+    {
+      key: 'week',
+      label: '本周',
+      cost: formatUsd(t.weekCost),
+      tokens: formatTokens(t.weekTokens),
+      pct: hasWeek ? 100 : 0,
+      tip: `本周：$${t.weekCost.toFixed(4)} · ${t.weekTokens.toLocaleString()} tokens`
+    }
+  ]
+})
+
 const query = computed(() => state.searchQuery.trim().toLowerCase())
 
 function matchesQuery(session: SessionState): boolean {
@@ -312,6 +394,18 @@ function onSelectSession(sessionId: string): void {
     </div>
 
     <div class="sidebar-footer">
+      <div class="usage-stats">
+        <div v-for="row in usageRows" :key="row.key" class="usage-row" :title="row.tip">
+          <span class="usage-label">{{ row.label }}</span>
+          <div class="usage-bar">
+            <div class="usage-fill" :style="{ width: `${row.pct}%` }"></div>
+          </div>
+          <div class="usage-meta">
+            <span class="usage-cost">{{ row.cost }}</span>
+            <span class="usage-tokens">{{ row.tokens }}</span>
+          </div>
+        </div>
+      </div>
       <div
         class="cli-status"
         :class="{ missing: !state.claudePath }"
@@ -785,7 +879,66 @@ function onSelectSession(sessionId: string): void {
 /* 底部状态 */
 .sidebar-footer {
   flex-shrink: 0;
-  padding: 5px 13px 8px;
+  padding: 0 13px 8px;
+}
+
+/* 花费 / token 统计 */
+.usage-stats {
+  border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+  padding: 5px 0 4px;
+  margin-bottom: 7px;
+}
+
+.usage-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 28px;
+}
+
+.usage-label {
+  flex-shrink: 0;
+  font-size: 12.5px;
+  color: var(--text-muted);
+  letter-spacing: 0.01em;
+}
+
+.usage-bar {
+  flex: 1;
+  min-width: 28px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--bg-active);
+  overflow: hidden;
+}
+
+.usage-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent);
+  transition: width 0.3s ease;
+}
+
+.usage-meta {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  white-space: nowrap;
+}
+
+.usage-cost {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+
+.usage-tokens {
+  font-size: 10.5px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
 }
 
 .cli-status {

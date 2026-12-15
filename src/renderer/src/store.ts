@@ -6,6 +6,7 @@ import type {
   PermissionRequest,
   SessionState,
   ThemeSource,
+  UsageEntry,
   Workspace
 } from '@shared/types'
 
@@ -27,6 +28,7 @@ interface AppState {
   theme: ThemeSource
   resolvedTheme: 'light' | 'dark'
   toast: string | null
+  usage: UsageEntry[]
 }
 
 export const state = reactive<AppState>({
@@ -46,7 +48,8 @@ export const state = reactive<AppState>({
   searchQuery: '',
   theme: 'system',
   resolvedTheme: 'light',
-  toast: null
+  toast: null,
+  usage: []
 })
 
 let toastTimer: ReturnType<typeof setTimeout> | null = null
@@ -185,6 +188,10 @@ function registerEvents(): void {
   window.api.onPermissionResolved(({ requestId }) => {
     state.permissions = state.permissions.filter((p) => p.requestId !== requestId)
   })
+
+  window.api.onUsageEntry((entry) => {
+    state.usage.push(entry)
+  })
 }
 
 export async function initApp(): Promise<void> {
@@ -194,6 +201,7 @@ export async function initApp(): Promise<void> {
   state.claudePath = data.claudePath
   state.appVersion = data.appVersion
   state.workspaces = data.workspaces
+  state.usage = data.usage ?? []
   for (const session of data.sessions) {
     state.sessions[session.id] = session
   }

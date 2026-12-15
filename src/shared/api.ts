@@ -37,4 +37,5 @@ export interface ElectronApi {
   onWorkspaceRemoved(cb: (payload: { workspaceId: string; sessionIds: string[] }) => void): () => void
   onPermissionRequest(cb: (request: PermissionRequest) => void): () => void
   onPermissionResolved(cb: (payload: { requestId: string }) => void): () => void
+  onUsageEntry(cb: (entry: import('./types').UsageEntry) => void): () => void
 }

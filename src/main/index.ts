@@ -99,7 +99,9 @@ function getOrCreateRuntime(meta: SessionMeta): SessionRuntime {
           title: updatedMeta.title,
           claudeSessionId: updatedMeta.claudeSessionId,
           model: updatedMeta.model,
-          permissionMode: updatedMeta.permissionMode
+          permissionMode: updatedMeta.permissionMode,
+          cumCostUsd: updatedMeta.cumCostUsd,
+          cumTokens: updatedMeta.cumTokens
         })
         const merged: SessionState = {
           ...(stored ?? updatedMeta),
@@ -119,6 +121,10 @@ function getOrCreateRuntime(meta: SessionMeta): SessionRuntime {
       },
       onPermissionResolved(requestId: string) {
         send('permission:resolved', { requestId })
+      },
+      onUsage(entry) {
+        store.addUsageEntry(entry)
+        send('usage:entry', entry)
       }
     }
   })
@@ -142,7 +148,8 @@ function registerIpc(): void {
       sessions: index.sessions.map(sessionState),
       claudePath,
       appVersion: app.getVersion(),
-      lastActiveSessionId: index.lastActiveSessionId
+      lastActiveSessionId: index.lastActiveSessionId,
+      usage: store.getUsageEntries()
     }
   })
 
