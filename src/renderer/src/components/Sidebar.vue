@@ -339,7 +339,7 @@ function onSelectSession(sessionId: string): void {
 }
 
 .titlebar {
-  height: 36px;
+  height: 38px;
   flex-shrink: 0;
   display: flex;
   align-items: center;
@@ -360,7 +360,7 @@ function onSelectSession(sessionId: string): void {
   gap: 6px;
   padding: 0 10px 2px 10px;
   margin: 0;
-  height: 33px;
+  height: 35px;
   flex-shrink: 0;
   color: var(--brand-ink);
   text-align: left;
@@ -374,7 +374,7 @@ function onSelectSession(sessionId: string): void {
 }
 
 .new-session-text {
-  font-size: 13.5px;
+  font-size: 14.5px;
   font-weight: 600;
   letter-spacing: 0.01em;
   color: var(--brand-ink);
@@ -388,7 +388,7 @@ function onSelectSession(sessionId: string): void {
 /* 搜索 */
 .search-area {
   position: relative;
-  height: 28px;
+  height: 30px;
   margin: 0 0 1px;
   padding: 0 10px 0 13px;
   display: flex;
@@ -402,7 +402,7 @@ function onSelectSession(sessionId: string): void {
   gap: 6px;
   flex: 1;
   min-width: 0;
-  height: 25px;
+  height: 27px;
 }
 
 .search-icon {
@@ -416,7 +416,7 @@ function onSelectSession(sessionId: string): void {
   border: none;
   outline: none;
   background: transparent;
-  font-size: 12px;
+  font-size: 13px;
   color: var(--text);
   padding: 0;
 }
@@ -453,7 +453,7 @@ function onSelectSession(sessionId: string): void {
   align-items: center;
   gap: 8px;
   width: calc(100% - 12px);
-  height: 28px;
+  height: 30px;
   margin: 0 6px;
   padding: 0 5px 0 6px;
   border-radius: 7px;
@@ -472,7 +472,7 @@ function onSelectSession(sessionId: string): void {
 
 .archive-label {
   flex: 1;
-  font-size: 12.5px;
+  font-size: 13.5px;
   font-weight: 500;
   color: var(--text);
   white-space: nowrap;
@@ -481,7 +481,7 @@ function onSelectSession(sessionId: string): void {
 }
 
 .archive-count {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--text-faint);
   font-variant-numeric: tabular-nums;
   flex-shrink: 0;
@@ -500,13 +500,13 @@ function onSelectSession(sessionId: string): void {
 .section-row {
   display: flex;
   align-items: center;
-  padding: 10px 6px 2px 13px;
+  padding: 12px 6px 3px 13px;
   flex-shrink: 0;
 }
 
 .section-label {
   flex: 1;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 500;
   letter-spacing: 0.04em;
   color: var(--text-muted);
@@ -526,8 +526,8 @@ function onSelectSession(sessionId: string): void {
 }
 
 .empty-hint {
-  padding: 8px 13px;
-  font-size: 11.5px;
+  padding: 9px 13px;
+  font-size: 12.5px;
   line-height: 1.6;
   color: var(--text-muted);
 }
@@ -540,12 +540,12 @@ function onSelectSession(sessionId: string): void {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  height: 26px;
+  height: 27px;
   padding: 0 9px;
   border-radius: 7px;
   border: 1px dashed var(--border-strong);
   color: var(--text-secondary);
-  font-size: 11.5px;
+  font-size: 12px;
   transition: background 0.12s, color 0.12s, border-color 0.12s;
 }
 
@@ -556,14 +556,14 @@ function onSelectSession(sessionId: string): void {
 }
 
 .workspace {
-  margin-bottom: 5px;
+  margin-bottom: 6px;
 }
 
 .ws-header {
   display: flex;
   align-items: center;
   gap: 4px;
-  height: 26px;
+  height: 28px;
   margin: 0 6px;
   padding: 0 4px;
   border-radius: 7px;
@@ -598,7 +598,7 @@ function onSelectSession(sessionId: string): void {
   flex: 1;
   min-width: 0;
   margin-left: 1px;
-  font-size: 12.5px;
+  font-size: 13.5px;
   font-weight: 600;
   color: var(--text);
   letter-spacing: -0.005em;
@@ -608,7 +608,7 @@ function onSelectSession(sessionId: string): void {
 }
 
 .ws-count {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--text-faint);
   font-variant-numeric: tabular-nums;
   padding-right: 2px;
@@ -658,7 +658,7 @@ function onSelectSession(sessionId: string): void {
 }
 
 .session-empty {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--text-muted);
   padding: 2px 6px 3px 30px;
 }
@@ -667,13 +667,13 @@ function onSelectSession(sessionId: string): void {
   display: flex;
   align-items: center;
   gap: 5px;
-  height: 26px;
+  height: 28px;
   margin: 0 6px 0 22px;
   padding: 0 5px 0 8px;
   border-radius: 6px;
   cursor: pointer;
   color: var(--text-secondary);
-  font-size: 12px;
+  font-size: 13px;
   min-width: 0;
   transition: background 0.1s;
 }
@@ -699,7 +699,7 @@ function onSelectSession(sessionId: string): void {
 
 .session-time {
   flex-shrink: 0;
-  font-size: 10.5px;
+  font-size: 11.5px;
   font-weight: 400;
   color: var(--text-faint);
   white-space: nowrap;
@@ -725,7 +725,7 @@ function onSelectSession(sessionId: string): void {
   display: inline-flex;
   align-items: center;
   gap: 2px;
-  height: 16px;
+  height: 17px;
   padding: 0 4px;
   border-radius: 999px;
   background: var(--pill-bg);
@@ -771,9 +771,9 @@ function onSelectSession(sessionId: string): void {
 
 .show-more {
   align-self: flex-start;
-  height: 24px;
+  height: 26px;
   padding: 0 6px 0 30px;
-  font-size: 12px;
+  font-size: 13px;
   color: var(--text-muted);
   transition: color 0.12s;
 }
@@ -792,7 +792,7 @@ function onSelectSession(sessionId: string): void {
   display: flex;
   align-items: center;
   gap: 5px;
-  font-size: 10.5px;
+  font-size: 11.5px;
   color: var(--text-faint);
   white-space: nowrap;
   overflow: hidden;
