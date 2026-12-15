@@ -122,6 +122,9 @@ function loadNotifyPreference(): void {
   }
 }
 
+/** 应用刚启动时点击通知，会话列表还未加载，先记下来等初始化完成再跳转 */
+let pendingNotifySessionId: string | null = null
+
 function notificationPreview(sessionId: string): string {
   const list = state.messages[sessionId] ?? []
   for (let i = list.length - 1; i >= 0; i--) {
@@ -333,6 +336,7 @@ function registerEvents(): void {
 
   window.api.onNotifyClick(({ sessionId }) => {
     if (state.sessions[sessionId]) void selectSession(sessionId)
+    else pendingNotifySessionId = sessionId
   })
 }
 
@@ -351,9 +355,14 @@ export async function initApp(): Promise<void> {
   state.ready = true
   void loadModels()
   for (const ws of state.workspaces) void loadGitStatus(ws.id)
-  const preferred = data.lastActiveSessionId && state.sessions[data.lastActiveSessionId]
-    ? data.lastActiveSessionId
-    : mostRecentSession()?.id ?? null
+  const notifiedSession = pendingNotifySessionId && state.sessions[pendingNotifySessionId]
+    ? pendingNotifySessionId
+    : null
+  pendingNotifySessionId = null
+  const preferred = notifiedSession
+    ?? (data.lastActiveSessionId && state.sessions[data.lastActiveSessionId]
+      ? data.lastActiveSessionId
+      : mostRecentSession()?.id ?? null)
   if (preferred) {
     state.activeSessionId = preferred
     await loadSession(preferred)

@@ -15,7 +15,9 @@ mac:
       arch:
         - arm64
   category: public.app-category.developer-tools
-  identity: null
+  # 使用 ad-hoc 签名（"-"）：macOS 只允许已签名的应用发送系统通知，
+  # 不签名时 Notification 会失败并退回 osascript，通知会归属「脚本编辑器」且点击跳错应用。
+  identity: "-"
   hardenedRuntime: false
   gatekeeperAssess: false
   extendInfo:

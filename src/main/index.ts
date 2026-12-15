@@ -905,11 +905,12 @@ function getModels(): Promise<ModelOption[]> {
 }
 
 /**
- * macOS 上开发模式或未签名应用拿不到通知权限（原生 Notification 会报 UNErrorDomain 1），
- * 用 osascript 兜底展示；参数通过 argv 传入，避免字符串拼进 AppleScript 被注入。
+ * 仅供未打包的开发模式兜底：osascript 发出的通知归属「脚本编辑器」，
+ * 图标是脚本编辑器、点击也会跳到脚本编辑器，正式包不能使用，必须走原生 Notification。
+ * 参数通过 argv 传入，避免字符串拼进 AppleScript 被注入。
  */
 function showFallbackNotification(title: string, body: string): void {
-  if (process.platform !== 'darwin') return
+  if (process.platform !== 'darwin' || app.isPackaged) return
   execFileAsync(
     'osascript',
     [
@@ -928,12 +929,29 @@ function showFallbackNotification(title: string, body: string): void {
   })
 }
 
+/** 窗口被关闭时点击通知，等窗口重新加载完成后再把会话跳转请求发给渲染进程 */
+let pendingNotifySessionId: string | null = null
+
+function openSessionFromNotification(sessionId: string): void {
+  if (process.platform === 'darwin') app.focus({ steal: true })
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    pendingNotifySessionId = sessionId
+    createWindow()
+    return
+  }
+  if (mainWindow.isMinimized()) mainWindow.restore()
+  if (!mainWindow.isVisible()) mainWindow.show()
+  mainWindow.focus()
+  mainWindow.webContents.send('notify:click', { sessionId })
+}
+
 function sendNotification(sessionId: string, title: string, body: string): void {
-  const nativeUnavailable = process.platform === 'darwin' && !app.isPackaged
-  if (nativeUnavailable || !Notification.isSupported()) {
+  if (!Notification.isSupported()) {
     showFallbackNotification(title, body)
     return
   }
+  // macOS 上通知的图标和点击后激活的应用由应用包本身决定（自动使用应用图标），
+  // 因此正式包必须正确签名，不能退回 osascript。
   const notification = new Notification({ title, body })
   activeNotifications.add(notification)
   let fellBack = false
@@ -942,16 +960,11 @@ function sendNotification(sessionId: string, title: string, body: string): void 
   }
   notification.on('click', () => {
     cleanup()
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      if (mainWindow.isMinimized()) mainWindow.restore()
-      if (!mainWindow.isVisible()) mainWindow.show()
-      mainWindow.focus()
-      mainWindow.webContents.send('notify:click', { sessionId })
-    }
+    openSessionFromNotification(sessionId)
   })
   notification.on('close', cleanup)
   notification.on('failed', (_event, error) => {
-    console.warn('[notify] 系统通知失败，改用备用方式', error)
+    console.warn('[notify] 系统通知失败', error)
     cleanup()
     if (fellBack) return
     fellBack = true
@@ -1458,6 +1471,13 @@ function createWindow(): void {
 
   mainWindow.once('ready-to-show', () => {
     mainWindow?.show()
+  })
+
+  mainWindow.webContents.once('did-finish-load', () => {
+    if (!pendingNotifySessionId || !mainWindow || mainWindow.isDestroyed()) return
+    const sessionId = pendingNotifySessionId
+    pendingNotifySessionId = null
+    mainWindow.webContents.send('notify:click', { sessionId })
   })
 
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
