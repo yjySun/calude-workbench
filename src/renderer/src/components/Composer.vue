@@ -221,11 +221,15 @@ function sourceLabel(cmd: SlashCommandInfo): string {
   return cmd.builtin ? '内置' : '技能'
 }
 
+const MAX_INPUT_HEIGHT = 220
+
 function resize(): void {
   const el = textareaRef.value
   if (!el) return
   el.style.height = 'auto'
-  el.style.height = `${Math.min(el.scrollHeight, 220)}px`
+  el.style.height = `${Math.min(el.scrollHeight, MAX_INPUT_HEIGHT)}px`
+  // 仅在内容超出最大高度时才显示滚动条，避免空输入框出现滚动条
+  el.style.overflowY = el.scrollHeight > MAX_INPUT_HEIGHT ? 'auto' : 'hidden'
   syncScroll()
 }
 
@@ -750,7 +754,7 @@ onBeforeUnmount(() => {
   z-index: 1;
   display: block;
   height: auto;
-  overflow-y: auto;
+  overflow-y: hidden;
   background: transparent;
   color: transparent;
   -webkit-text-fill-color: transparent;
