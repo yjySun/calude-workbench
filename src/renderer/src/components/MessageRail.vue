@@ -37,8 +37,8 @@ interface Anchor {
 
 /** 轨道上下留白 */
 const PAD = 8
-/** 相邻横线最小间距（也是悬停热区高度） */
-const MIN_GAP = 10
+/** 相邻横线之间的固定间距 */
+const TICK_SPACING = 14
 
 const railEl = ref<HTMLDivElement | null>(null)
 const railHeight = ref(0)
@@ -108,7 +108,6 @@ function recompute(): void {
 
   const railH = rail.clientHeight
   railHeight.value = railH
-  const maxScroll = Math.max(1, sc.scrollHeight - sc.clientHeight)
   const scRect = sc.getBoundingClientRect()
 
   const byId = new Map<string, HTMLElement>()
@@ -120,12 +119,10 @@ function recompute(): void {
   const raw = userMsgs.map((msg, i) => {
     const el = byId.get(msg.id)
     const top = el ? el.getBoundingClientRect().top - scRect.top + sc.scrollTop : 0
-    const target = Math.max(0, top - 14)
     return {
       msg,
       hasEl: Boolean(el),
       top,
-      ratio: Math.min(1, target / maxScroll),
       ordinal: i + 1
     }
   })
@@ -134,28 +131,12 @@ function recompute(): void {
 
   const n = raw.length
   const usable = Math.max(0, railH - PAD * 2)
-  // 提问太多放不下时，把横线区域拉长，超出部分通过轨道滚动查看
-  const span = Math.max(usable, n > 1 ? (n - 1) * MIN_GAP : 0)
-  const ys = raw.map((r) => PAD + r.ratio * span)
-
-  // 相邻横线之间保留最小间距，避免消息很近时重叠
-  for (let i = 1; i < n; i++) {
-    if (ys[i] < ys[i - 1] + MIN_GAP) ys[i] = ys[i - 1] + MIN_GAP
-  }
-  if (n > 0 && ys[n - 1] > PAD + span) {
-    ys[n - 1] = PAD + span
-    for (let i = n - 2; i >= 0; i--) {
-      if (ys[i] > ys[i + 1] - MIN_GAP) ys[i] = ys[i + 1] - MIN_GAP
-    }
-    if (ys[0] < PAD) {
-      ys[0] = PAD
-      for (let i = 1; i < n; i++) {
-        if (ys[i] < ys[i - 1] + MIN_GAP) ys[i] = ys[i - 1] + MIN_GAP
-      }
-    }
-  }
-
-  contentHeight = span + PAD * 2
+  // 横线之间固定间距；放得下时整组在轨道内垂直居中，放不下时轨道可滚动
+  const span = n > 1 ? (n - 1) * TICK_SPACING : 0
+  const overflow = span > usable
+  const base = overflow ? PAD : PAD + (usable - span) / 2
+  contentHeight = overflow ? span + PAD * 2 : railH
+  const ys = raw.map((_, i) => base + i * TICK_SPACING)
   baseTicks = raw.map((r, i) => {
     const text = messageText(r.msg)
     const copyText = r.msg.blocks
@@ -191,7 +172,7 @@ function ensureActiveVisible(): void {
     return
   }
   const tick = baseTicks.find((t) => t.id === activeId.value) ?? baseTicks[0]
-  const margin = MIN_GAP * 2
+  const margin = TICK_SPACING * 2
   if (tick.virtualY - railOffset.value < margin) {
     railOffset.value = tick.virtualY - margin
   } else if (tick.virtualY - railOffset.value > railHeight.value - margin) {
@@ -218,7 +199,7 @@ function applyOffset(): void {
   }))
   if (hoveredId.value) {
     const hovered = ticks.value.find((t) => t.id === hoveredId.value)
-    if (!hovered || hovered.y < -MIN_GAP || hovered.y > railHeight.value + MIN_GAP) {
+    if (!hovered || hovered.y < -TICK_SPACING || hovered.y > railHeight.value + TICK_SPACING) {
       hoveredId.value = null
     }
   }
