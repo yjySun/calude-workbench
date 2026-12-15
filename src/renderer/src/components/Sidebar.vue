@@ -7,9 +7,9 @@ import {
   ChevronRight,
   Folder,
   FolderOpen,
+  Loader2,
   Plus,
   Search,
-  Sparkles,
   Trash2,
   X
 } from 'lucide-vue-next'
@@ -153,15 +153,23 @@ function visibleSessionsOf(ws: Workspace): SessionState[] {
   return sessionsOfWorkspace(ws.id).filter(matchesQuery)
 }
 
+/** 折叠状态下超出上限时，正在执行的会话始终优先展示，避免被「显示其余」隐藏 */
 function shownSessions(ws: Workspace): SessionState[] {
   const list = visibleSessionsOf(ws)
   if (query.value || isExpanded(ws.id)) return list
-  return list.slice(0, MAX_VISIBLE)
+  const head = list.slice(0, MAX_VISIBLE)
+  const extraRunning = list.slice(MAX_VISIBLE).filter((s) => s.running)
+  return [...head, ...extraRunning]
 }
 
 function moreCount(ws: Workspace): number {
   if (query.value || isExpanded(ws.id)) return 0
-  return Math.max(0, visibleSessionsOf(ws).length - MAX_VISIBLE)
+  const hidden = visibleSessionsOf(ws).slice(MAX_VISIBLE)
+  return hidden.filter((s) => !s.running).length
+}
+
+function runningCount(ws: Workspace): number {
+  return sessionsOfWorkspace(ws.id).filter((s) => s.running).length
 }
 
 function workspaceName(id: string): string {
@@ -283,6 +291,10 @@ function onSelectSession(sessionId: string): void {
           @click="onSelectSession(session.id)"
         >
           <span class="session-title">{{ session.title }}</span>
+          <span v-if="state.unread[session.id]" class="unread-dot" title="有新回复"></span>
+          <span v-if="session.running" class="running-spinner-wrap" title="正在执行" @click.stop>
+            <Loader2 :size="12" :stroke-width="2.4" class="running-spinner" />
+          </span>
           <span class="session-time">{{ formatRelativeTime(session.updatedAt, now) }}</span>
           <div class="session-actions">
             <button
@@ -341,6 +353,14 @@ function onSelectSession(sessionId: string): void {
               <Trash2 :size="11" />
             </button>
           </div>
+          <span
+            v-if="runningCount(ws) > 0"
+            class="ws-running"
+            :title="`${runningCount(ws)} 个对话正在执行`"
+          >
+            <Loader2 :size="12" :stroke-width="2.4" class="running-spinner" />
+            <span>{{ runningCount(ws) }}</span>
+          </span>
           <span class="ws-count">{{ visibleSessionsOf(ws).length }}</span>
         </div>
 
@@ -352,14 +372,14 @@ function onSelectSession(sessionId: string): void {
             v-for="session in shownSessions(ws)"
             :key="session.id"
             class="session-item"
-            :class="{ active: state.activeSessionId === session.id }"
+            :class="{ active: state.activeSessionId === session.id, running: session.running }"
             @click="onSelectSession(session.id)"
           >
             <span class="session-title">{{ session.title }}</span>
-            <span v-if="session.running" class="running-pill" title="运行中">
-              <Sparkles :size="9" />
-              <span class="running-dots"><i></i><i></i><i></i></span>
+            <span v-if="session.running" class="running-spinner-wrap" title="正在执行" @click.stop>
+              <Loader2 :size="13" :stroke-width="2.4" class="running-spinner" />
             </span>
+            <span v-else-if="state.unread[session.id]" class="unread-dot" title="有新回复"></span>
             <span class="session-time">{{ formatRelativeTime(session.updatedAt, now) }}</span>
             <div class="session-actions">
               <button class="icon-btn" title="归档" @click.stop="onArchive(session)">
@@ -709,6 +729,30 @@ function onSelectSession(sessionId: string): void {
   flex-shrink: 0;
 }
 
+.ws-running {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 18px;
+  padding: 0 6px 0 4px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-border);
+  color: var(--accent-strong);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+
+.ws-header:hover .ws-running {
+  margin-right: 2px;
+}
+
+.ws-running .running-spinner {
+  flex-shrink: 0;
+}
+
 .ws-actions {
   display: none;
   align-items: center;
@@ -783,6 +827,33 @@ function onSelectSession(sessionId: string): void {
   font-weight: 500;
 }
 
+.session-item.running {
+  color: var(--text);
+}
+
+.running-spinner-wrap {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+  color: var(--accent);
+}
+
+.running-spinner-wrap .running-spinner {
+  animation: sidebar-spin 0.9s linear infinite;
+}
+
+.unread-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  flex-shrink: 0;
+  margin: 0 2px;
+}
+
 .session-title {
   flex: 1;
   min-width: 0;
@@ -815,51 +886,14 @@ function onSelectSession(sessionId: string): void {
   display: inline-flex;
 }
 
-.running-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  height: 17px;
-  padding: 0 4px;
-  border-radius: 999px;
-  background: var(--pill-bg);
-  border: 1px solid var(--pill-border);
-  color: var(--text-secondary);
-  flex-shrink: 0;
+.ws-running .running-spinner {
+  color: var(--accent);
+  animation: sidebar-spin 0.9s linear infinite;
 }
 
-.running-dots {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-}
-
-.running-dots i {
-  width: 2.5px;
-  height: 2.5px;
-  border-radius: 50%;
-  background: var(--text-muted);
-  animation: dot-pulse 1.2s infinite ease-in-out;
-}
-
-.running-dots i:nth-child(2) {
-  animation-delay: 0.15s;
-}
-
-.running-dots i:nth-child(3) {
-  animation-delay: 0.3s;
-}
-
-@keyframes dot-pulse {
-  0%,
-  60%,
-  100% {
-    opacity: 0.3;
-    transform: translateY(0);
-  }
-  30% {
-    opacity: 1;
-    transform: translateY(-2px);
+@keyframes sidebar-spin {
+  to {
+    transform: rotate(360deg);
   }
 }
 

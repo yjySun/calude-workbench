@@ -32,6 +32,8 @@ interface AppState {
   usage: UsageEntry[]
   skills: Record<string, SlashCommandInfo[]>
   skillsLoading: Record<string, boolean>
+  /** 执行完成但用户尚未查看的会话 */
+  unread: Record<string, boolean>
   files: Record<string, string[]>
   filesLoading: Record<string, boolean>
 }
@@ -57,6 +59,7 @@ export const state = reactive<AppState>({
   usage: [],
   skills: {},
   skillsLoading: {},
+  unread: {},
   files: {},
   filesLoading: {}
 })
@@ -139,6 +142,7 @@ function removeSessionLocal(sessionId: string): void {
   delete state.messages[sessionId]
   delete state.loaded[sessionId]
   delete state.drafts[sessionId]
+  delete state.unread[sessionId]
   if (state.activeSessionId === sessionId) {
     const next = mostRecentSession()
     state.activeSessionId = next?.id ?? null
@@ -160,11 +164,23 @@ function registerEvents(): void {
   listenersRegistered = true
 
   window.api.onSessionState((patch) => {
+    const prev = state.sessions[patch.sessionId]
+    const wasRunning = prev?.running ?? false
     state.sessions[patch.sessionId] = patch.state
+    if (patch.state.running) {
+      delete state.unread[patch.sessionId]
+    } else if (wasRunning) {
+      const viewingNow = state.activeSessionId === patch.sessionId && document.hasFocus()
+      if (viewingNow) delete state.unread[patch.sessionId]
+      else state.unread[patch.sessionId] = true
+    }
   })
 
   window.api.onSessionMessages((update) => {
     upsertMessages(update.sessionId, update.messages)
+    if (state.activeSessionId === update.sessionId && document.hasFocus()) {
+      delete state.unread[update.sessionId]
+    }
   })
 
   window.api.onSessionDeleted(({ sessionId }) => {
@@ -179,6 +195,7 @@ function registerEvents(): void {
       delete state.messages[id]
       delete state.loaded[id]
       delete state.drafts[id]
+      delete state.unread[id]
     }
     if (state.activeSessionId && sessionIds.includes(state.activeSessionId)) {
       const next = mostRecentSession()
@@ -243,8 +260,12 @@ export async function loadSession(sessionId: string): Promise<void> {
 
 export async function selectSession(sessionId: string): Promise<void> {
   if (!state.sessions[sessionId]) return
-  if (state.activeSessionId === sessionId) return
+  if (state.activeSessionId === sessionId) {
+    delete state.unread[sessionId]
+    return
+  }
   state.activeSessionId = sessionId
+  delete state.unread[sessionId]
   void window.api.setActiveSession(sessionId)
   await loadSession(sessionId)
 }
@@ -254,6 +275,7 @@ export async function createSession(workspaceId: string): Promise<SessionState> 
   state.sessions[session.id] = session
   state.messages[session.id] = []
   state.loaded[session.id] = true
+  delete state.unread[session.id]
   state.activeSessionId = session.id
   void window.api.setActiveSession(session.id)
   return session
