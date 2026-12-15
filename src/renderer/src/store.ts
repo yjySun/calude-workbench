@@ -707,6 +707,24 @@ export async function checkoutBranch(workspaceId: string, branch: string): Promi
   }
 }
 
+export async function commitWorkspaceChanges(workspaceId: string, push: boolean): Promise<boolean> {
+  try {
+    const res = await window.api.commitChanges(workspaceId, push)
+    if (res.pushed) {
+      const detail = res.hash ? `已提交并推送 ${res.hash}` : `已推送 ${res.branch}`
+      showToast(res.message ? `${detail}：${res.message}` : detail)
+    } else {
+      showToast(`已提交 ${res.hash}：${res.message}`)
+    }
+    return true
+  } catch (err) {
+    showToast(`${push ? '提交并推送' : '提交'}失败：${cleanErrorMessage(err)}`)
+    return false
+  } finally {
+    await loadGitStatus(workspaceId, true)
+  }
+}
+
 export function sessionsOfWorkspace(workspaceId: string): SessionState[] {
   return Object.values(state.sessions)
     .filter((s) => s.workspaceId === workspaceId && !s.archived)

@@ -17,6 +17,7 @@ import {
   stopSession
 } from '../store'
 import ImageViewer from './ImageViewer.vue'
+import CommitBar from './CommitBar.vue'
 
 const emit = defineEmits<{ (e: 'sent'): void }>()
 
@@ -738,6 +739,7 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="composer-wrap">
+    <CommitBar v-if="activeWorkspace" :workspace-id="activeWorkspace.id" />
     <Transition name="slash-pop">
       <div
         v-if="menuOpen"

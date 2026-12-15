@@ -109,6 +109,26 @@ export interface GitStatus {
   detachedSha?: string
   /** 本地分支列表（按最近提交时间排序） */
   branches: string[]
+  /** 是否有未提交的改动 */
+  dirty: boolean
+  /** 未提交改动的文件数量 */
+  changedFiles: number
+  /** 本地领先上游远程的提交数（无上游时为 0） */
+  ahead: number
+}
+
+/** 一键提交（可选推送）的结果 */
+export interface GitCommitResult {
+  /** 新提交的短哈希 */
+  hash: string
+  /** 当前分支名 */
+  branch: string
+  /** 本次使用的提交信息 */
+  message: string
+  /** 是否已推送到远程 */
+  pushed: boolean
+  /** 本次提交的文件数量 */
+  files: number
 }
 
 export interface SessionState extends SessionMeta {

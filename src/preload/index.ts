@@ -42,6 +42,8 @@ const api: ElectronApi = {
   getGitStatus: (workspaceId: string) => ipcRenderer.invoke('git:status', workspaceId),
   checkoutBranch: (workspaceId: string, branch: string) =>
     ipcRenderer.invoke('git:checkout', { workspaceId, branch }),
+  commitChanges: (workspaceId: string, push: boolean) =>
+    ipcRenderer.invoke('git:commit', { workspaceId, push }),
   setTheme: (source: import('@shared/types').ThemeSource) =>
     ipcRenderer.invoke('app:setTheme', source),
   notify: (payload: { sessionId: string; title: string; body: string }) =>

@@ -10,6 +10,7 @@ import { buildClaudeEnv, SessionRuntime } from './claude'
 import { Store } from './store'
 import type {
   FilePreview,
+  GitCommitResult,
   GitStatus,
   ImageAttachment,
   InitData,
@@ -408,7 +409,14 @@ async function readWorkspaceFile(workspacePath: string, requestedPath: string): 
 }
 
 async function readGitStatus(workspacePath: string): Promise<GitStatus> {
-  const notGit: GitStatus = { isGit: false, current: null, branches: [] }
+  const notGit: GitStatus = {
+    isGit: false,
+    current: null,
+    branches: [],
+    dirty: false,
+    changedFiles: 0,
+    ahead: 0
+  }
   if (!fs.existsSync(workspacePath)) return notGit
   const runGit = async (args: string[]): Promise<string> => {
     const { stdout } = await execFileAsync('git', ['-C', workspacePath, ...args], {
@@ -456,7 +464,30 @@ async function readGitStatus(workspacePath: string): Promise<GitStatus> {
   }
   if (current && !branches.includes(current)) branches.unshift(current)
 
-  return { isGit: true, current, detachedSha, branches }
+  let changedFiles = 0
+  try {
+    const statusOut = await runGit(['status', '--porcelain', '-uall'])
+    changedFiles = statusOut ? statusOut.split('\n').filter(Boolean).length : 0
+  } catch {
+    changedFiles = 0
+  }
+
+  let ahead = 0
+  try {
+    ahead = Number(await runGit(['rev-list', '--count', '@{upstream}..HEAD'])) || 0
+  } catch {
+    ahead = 0
+  }
+
+  return {
+    isGit: true,
+    current,
+    detachedSha,
+    branches,
+    dirty: changedFiles > 0,
+    changedFiles,
+    ahead
+  }
 }
 
 async function checkoutWorkspaceBranch(workspacePath: string, branch: string): Promise<void> {
@@ -476,6 +507,227 @@ async function checkoutWorkspaceBranch(workspacePath: string, branch: string): P
     const lines = detail.split('\n').filter(Boolean).slice(0, 3).join('\n')
     throw new Error(lines || `切换到分支 ${branch} 失败`)
   }
+}
+
+async function execGit(workspacePath: string, args: string[], timeout = 15_000): Promise<string> {
+  const { stdout } = await execFileAsync('git', ['-C', workspacePath, ...args], {
+    encoding: 'utf8',
+    timeout,
+    maxBuffer: 32 * 1024 * 1024,
+    env: { ...process.env, GIT_TERMINAL_PROMPT: '0' }
+  })
+  return stdout
+}
+
+function gitErrorDetail(err: unknown, fallback: string): string {
+  const raw = err as { stderr?: string; stdout?: string; message?: string }
+  const detail = String(raw.stderr || raw.stdout || raw.message || '').trim()
+  const lines = detail
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .slice(0, 4)
+  return lines.length > 0 ? lines.join('；') : fallback
+}
+
+/** 与 /commit-only、/git-commit-push 技能保持一致：疑似敏感文件不自动提交 */
+function isSensitiveGitPath(filePath: string): boolean {
+  const normalized = filePath.replace(/\\/g, '/').replace(/^"|"$/g, '')
+  const segments = normalized.split('/')
+  const name = segments[segments.length - 1] ?? ''
+  if (name === '.env') return true
+  if (name.startsWith('.env.') && !/\.(example|sample|template)$/i.test(name)) return true
+  if (segments.some((seg) => seg === '.secrets')) return true
+  if (name === 'settings.local.json') return true
+  if (/\.(pem|key|p12|pfx)$/i.test(name)) return true
+  if (name === 'id_rsa' || name === 'id_ed25519') return true
+  return false
+}
+
+function parsePorcelainPaths(line: string): string[] {
+  // 形如 "M  src/a.ts" / "R  old -> new" / "?? dir/file"
+  const body = line.length > 3 ? line.slice(3) : ''
+  const arrowIdx = body.indexOf(' -> ')
+  const rawPaths =
+    arrowIdx >= 0 ? [body.slice(0, arrowIdx), body.slice(arrowIdx + 4)] : [body]
+  return rawPaths.map((p) => p.trim().replace(/^"|"$/g, '')).filter(Boolean)
+}
+
+function cleanGeneratedCommitMessage(raw: string): string | null {
+  const lines = raw
+    .split('\n')
+    .map((line) => line.trim())
+    .map((line) => line.replace(/^```[a-zA-Z]*\s*/, '').replace(/```$/, '').trim())
+    .filter(Boolean)
+  let line = lines[0] ?? ''
+  line = line.replace(/^提交信息[:：]\s*/, '')
+  line = line.replace(/^["'`“”]+|["'`“”]+$/g, '').trim()
+  if (!line) return null
+  return line.length > 100 ? line.slice(0, 100) : line
+}
+
+const COMMIT_MESSAGE_TIMEOUT_MS = 20_000
+
+async function generateCommitMessage(
+  workspacePath: string,
+  context: { status: string; stat: string; log: string; diff: string }
+): Promise<string | null> {
+  if (!claudePath) return null
+  const prompt = [
+    '请根据下面的 git 变更生成一条单行中文提交信息。',
+    '要求：使用 Conventional Commits 格式（如 feat: / fix: / docs: / refactor: / chore:），参考最近提交的风格，简洁概括主要改动；只输出这一行提交信息本身，不要解释、不要引号、不要代码块。',
+    '',
+    '最近提交：',
+    context.log || '（无）',
+    '',
+    '变更状态：',
+    context.status || '（无）',
+    '',
+    '变更统计：',
+    context.stat || '（无）',
+    '',
+    '变更内容（可能已截断）：',
+    context.diff || '（无）'
+  ].join('\n')
+  const abortController = new AbortController()
+  const timer = setTimeout(() => abortController.abort(), COMMIT_MESSAGE_TIMEOUT_MS)
+  try {
+    const q = query({
+      prompt,
+      options: {
+        cwd: workspacePath,
+        pathToClaudeCodeExecutable: claudePath,
+        permissionMode: 'default',
+        allowedTools: [],
+        maxTurns: 1,
+        persistSession: false,
+        settingSources: [],
+        systemPrompt: '你是一个只返回单行 git 提交信息的助手。不要调用任何工具。',
+        abortController,
+        env: buildClaudeEnv(),
+        stderr: () => {}
+      }
+    })
+    for await (const msg of q) {
+      if (msg.type === 'result') {
+        return msg.subtype === 'success' ? cleanGeneratedCommitMessage(msg.result) : null
+      }
+    }
+    return null
+  } catch (err) {
+    console.warn('[git] 生成提交信息失败，使用默认信息', err)
+    return null
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+function fallbackCommitMessage(files: string[]): string {
+  const count = files.length
+  const first = files[0] ? path.basename(files[0]) : ''
+  const docsOnly = count > 0 && files.every((f) => /\.(md|mdx|txt)$/i.test(f))
+  const prefix = docsOnly ? 'docs' : 'chore'
+  if (count === 0) return `${prefix}: 更新文件`
+  if (count === 1) return `${prefix}: 更新 ${first}`
+  return `${prefix}: 更新 ${first} 等 ${count} 个文件`
+}
+
+async function currentBranchName(workspacePath: string): Promise<string | null> {
+  try {
+    const head = (await execGit(workspacePath, ['rev-parse', '--abbrev-ref', 'HEAD'])).trim()
+    return head && head !== 'HEAD' ? head : null
+  } catch {
+    return null
+  }
+}
+
+async function hasUpstreamBranch(workspacePath: string): Promise<boolean> {
+  try {
+    const upstream = (
+      await execGit(workspacePath, [
+        'rev-parse',
+        '--abbrev-ref',
+        '--symbolic-full-name',
+        '@{upstream}'
+      ])
+    ).trim()
+    return Boolean(upstream)
+  } catch {
+    return false
+  }
+}
+
+async function pushCurrentBranch(workspacePath: string): Promise<void> {
+  const hasUpstream = await hasUpstreamBranch(workspacePath)
+  await execGit(workspacePath, hasUpstream ? ['push'] : ['push', '-u', 'origin', 'HEAD'], 120_000)
+}
+
+async function commitWorkspace(workspacePath: string, push: boolean): Promise<GitCommitResult> {
+  const status = await readGitStatus(workspacePath)
+  if (!status.isGit) throw new Error('该目录不是 git 仓库')
+
+  const porcelain = await execGit(workspacePath, ['status', '--porcelain', '-uall'])
+  const entries = porcelain.split('\n').filter((line) => line.length > 0)
+
+  if (entries.length === 0) {
+    if (!push) throw new Error('没有可提交的变更')
+    if ((await hasUpstreamBranch(workspacePath)) && status.ahead === 0) {
+      throw new Error('没有可提交的变更，当前分支已与远程同步')
+    }
+    const branch = status.current ?? (await currentBranchName(workspacePath)) ?? 'HEAD'
+    try {
+      await pushCurrentBranch(workspacePath)
+    } catch (err) {
+      throw new Error(`推送失败：${gitErrorDetail(err, 'git push 执行失败')}`)
+    }
+    return { hash: '', branch, message: '', pushed: true, files: 0 }
+  }
+
+  const changedPaths = entries.flatMap(parsePorcelainPaths)
+  const sensitive = [...new Set(changedPaths.filter(isSensitiveGitPath))]
+  if (sensitive.length > 0) {
+    const list = sensitive.slice(0, 3).join('、')
+    const more = sensitive.length > 3 ? ` 等 ${sensitive.length} 个文件` : ''
+    throw new Error(`检测到疑似敏感文件：${list}${more}，已取消提交，请手动处理`)
+  }
+
+  await execGit(workspacePath, ['add', '-A'], 30_000)
+  const stagedFiles = (await execGit(workspacePath, ['diff', '--cached', '--name-only']))
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean)
+  if (stagedFiles.length === 0) throw new Error('没有可提交的变更')
+
+  const [stat, log, diff] = await Promise.all([
+    execGit(workspacePath, ['diff', '--cached', '--stat']).catch(() => ''),
+    execGit(workspacePath, ['log', '-5', '--oneline']).catch(() => ''),
+    execGit(workspacePath, ['diff', '--cached', '--unified=0'], 20_000).catch(() => '')
+  ])
+  let message = await generateCommitMessage(workspacePath, {
+    status: entries.slice(0, 60).join('\n'),
+    stat: stat.trim().slice(-3000),
+    log: log.trim(),
+    diff: diff.slice(0, 6000)
+  })
+  if (!message) message = fallbackCommitMessage(stagedFiles)
+
+  try {
+    await execGit(workspacePath, ['commit', '-m', message], 60_000)
+  } catch (err) {
+    throw new Error(`提交失败：${gitErrorDetail(err, 'git commit 执行失败')}`)
+  }
+  const hash = (await execGit(workspacePath, ['rev-parse', '--short', 'HEAD'])).trim()
+  const branch = status.current ?? (await currentBranchName(workspacePath)) ?? 'HEAD'
+  if (push) {
+    try {
+      await pushCurrentBranch(workspacePath)
+    } catch (err) {
+      throw new Error(
+        `已提交 ${hash}（${message}），但推送失败：${gitErrorDetail(err, 'git push 执行失败')}`
+      )
+    }
+  }
+  return { hash, branch, message, pushed: push, files: stagedFiles.length }
 }
 
 function getWorkspacePath(workspaceId: string): string {
@@ -910,13 +1162,27 @@ function registerIpc(): void {
     try {
       return readGitStatus(getWorkspacePath(workspaceId))
     } catch {
-      return Promise.resolve({ isGit: false, current: null, branches: [] })
+      return Promise.resolve({
+        isGit: false,
+        current: null,
+        branches: [],
+        dirty: false,
+        changedFiles: 0,
+        ahead: 0
+      })
     }
   })
 
   ipcMain.handle('git:checkout', ({ }, payload: { workspaceId: string; branch: string }) => {
     return checkoutWorkspaceBranch(getWorkspacePath(payload.workspaceId), payload.branch)
   })
+
+  ipcMain.handle(
+    'git:commit',
+    ({ }, payload: { workspaceId: string; push?: boolean }): Promise<GitCommitResult> => {
+      return commitWorkspace(getWorkspacePath(payload.workspaceId), Boolean(payload.push))
+    }
+  )
 
   ipcMain.handle('app:notify', ({ }, payload: { sessionId: string; title: string; body: string }) => {
     sendNotification(
