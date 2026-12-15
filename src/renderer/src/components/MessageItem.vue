@@ -71,12 +71,33 @@ async function copyText(): Promise<void> {
     copied.value = false
   }, 1600)
 }
+
+async function copyUserText(): Promise<void> {
+  const text = userText.value
+  if (!text) return
+  await window.api.copyText(text)
+  copied.value = true
+  setTimeout(() => {
+    copied.value = false
+  }, 1600)
+}
 </script>
 
 <template>
   <div class="message" :class="isUser ? 'user' : 'assistant'">
     <template v-if="isUser">
-      <div class="user-bubble">{{ userText }}</div>
+      <div class="user-row">
+        <button
+          v-if="userText.trim().length > 0"
+          class="user-copy-btn"
+          title="复制问题"
+          @click="copyUserText"
+        >
+          <Check v-if="copied" :size="13" />
+          <Copy v-else :size="13" />
+        </button>
+        <div class="user-bubble">{{ userText }}</div>
+      </div>
     </template>
 
     <template v-else>
@@ -140,8 +161,39 @@ async function copyText(): Promise<void> {
   justify-content: flex-end;
 }
 
+.user-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 4px;
+  max-width: 82%;
+}
+
+.user-copy-btn {
+  width: 24px;
+  height: 24px;
+  margin-top: 4px;
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-muted);
+  opacity: 0;
+  flex-shrink: 0;
+  transition: opacity 0.12s, background 0.12s, color 0.12s;
+}
+
+.message.user:hover .user-copy-btn {
+  opacity: 1;
+}
+
+.user-copy-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
 .user-bubble {
-  max-width: 78%;
+  max-width: 100%;
+  min-width: 0;
   padding: 10px 14px;
   border-radius: 14px 14px 4px 14px;
   background: var(--user-bubble-bg);
