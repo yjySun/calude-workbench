@@ -95,7 +95,8 @@ export class Store {
   }
 
   addWorkspace(workspace: Workspace): void {
-    this.index.workspaces.push(workspace)
+    // 新添加的项目排在最前面，保持按添加时间倒序
+    this.index.workspaces.unshift(workspace)
     this.writeIndex()
   }
 

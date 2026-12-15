@@ -431,7 +431,7 @@ export async function addWorkspace(path?: string): Promise<Workspace | null> {
   try {
     const workspace = await window.api.addWorkspace(path)
     if (workspace && !state.workspaces.some((w) => w.id === workspace.id)) {
-      state.workspaces.push(workspace)
+      state.workspaces.unshift(workspace)
     }
     if (workspace) {
       state.collapsed[workspace.id] = false
