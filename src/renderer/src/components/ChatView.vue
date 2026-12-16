@@ -37,7 +37,11 @@ const activeQuestion = computed(() => {
 })
 const streamingIndex = computed(() => {
   if (!activeRunning.value) return -1
-  return messageList.value.length - 1
+  // 运行中用户可能追加新消息，流式中的助手消息不一定在列表末尾
+  for (let i = messageList.value.length - 1; i >= 0; i--) {
+    if (messageList.value[i].role === 'assistant') return i
+  }
+  return -1
 })
 
 const showWelcome = computed(
@@ -49,13 +53,21 @@ const activityKey = computed<string>(() => {
   const list = messageList.value
   if (list.length === 0) return '0'
   const last = list[list.length - 1]
+  // 运行中追加用户消息后，流式中的助手消息不在末尾，仍要让它的变化驱动自动滚动
+  let streaming = last
+  for (let i = list.length - 1; i >= 0; i--) {
+    if (list[i].role === 'assistant') {
+      streaming = list[i]
+      break
+    }
+  }
   let size = 0
-  for (const block of last.blocks) {
+  for (const block of streaming.blocks) {
     if (block.type === 'text') size += block.text.length
     else if (block.type === 'thinking') size += block.thinking.length
     else size += (block.result?.length ?? 0) + Object.keys(block.input).length + 1
   }
-  return `${list.length}:${last.id}:${size}`
+  return `${list.length}:${last.id}:${streaming.id}:${size}`
 })
 
 function scrollToBottom(): void {

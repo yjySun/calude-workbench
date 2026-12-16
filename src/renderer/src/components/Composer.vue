@@ -96,7 +96,6 @@ const canSend = computed(
     (text.value.trim().length > 0 ||
       attachments.value.length > 0 ||
       fileAttachments.value.length > 0) &&
-    !activeRunning.value &&
     speechState.value === 'idle'
 )
 
@@ -671,7 +670,7 @@ function moveActive(delta: number): void {
 
 async function submit(): Promise<void> {
   const id = state.activeSessionId
-  if (!id || activeRunning.value || speechState.value !== 'idle') return
+  if (!id || speechState.value !== 'idle') return
   const content = text.value.trim()
   const images = attachments.value.slice()
   const files = fileAttachments.value.slice()
@@ -1355,10 +1354,9 @@ onBeforeUnmount(() => {
               <Square :size="14" fill="currentColor" />
             </button>
             <button
-              v-else
               class="action-btn send"
               :disabled="!canSend"
-              title="发送 (Enter)"
+              :title="activeRunning ? '发送并打断当前任务，立即执行新指令 (Enter)' : '发送 (Enter)'"
               @click="submit"
             >
               <ArrowUp :size="16" />
@@ -1374,6 +1372,9 @@ onBeforeUnmount(() => {
           正在录音并实时转写，再次点击麦克风结束 · Esc 取消
         </template>
         <template v-else-if="speechState === 'stopping'">正在完成转写…</template>
+        <template v-else-if="activeRunning">
+          运行中发送新指令将立即打断当前任务并按新指令执行 · 点击停止按钮仅中断
+        </template>
         <template v-else>Enter 发送 · Shift+Enter 换行 · / 技能 · @ 文件 · 可粘贴图片/文件</template>
       </span>
       <span v-if="activeWorkspace" class="cwd" :title="activeWorkspace.path">

@@ -79,6 +79,15 @@ interface PendingQuestion {
   resolve: (result: PermissionResult) => void
 }
 
+interface TurnInfo {
+  costUsd?: number
+  tokens?: number
+  durationMs?: number
+  stopReason?: string
+  isError?: boolean
+  errorText?: string
+}
+
 const MAX_TOOL_RESULT = 30000
 
 export class SessionRuntime {
@@ -109,6 +118,15 @@ export class SessionRuntime {
   private stderrTail: string[] = []
   private interruptFallbackTimer: NodeJS.Timeout | null = null
   private interruptedByUser = false
+
+  /** 运行期间追加指令（steer）的序号，用于 result 时判断是否还有未被回答的追加消息 */
+  private steerSeqs: number[] = []
+  /** 单调递增的事件序号 */
+  private eventSeq = 0
+  /** 最近一条新助手消息开始时的序号（message_start / 首次完整 assistant 兜底） */
+  private lastAssistantSeq = 0
+  /** 追加指令抢占当前回合中：忽略被中断回合残留的流式事件，直到收到它的 result */
+  private preemptedForSteer = false
 
   /** SDK result 里的累计花费 / token，用于计算每轮增量 */
   private cumCostUsd = 0
@@ -181,10 +199,10 @@ export class SessionRuntime {
         size: typeof file.size === 'number' && Number.isFinite(file.size) ? file.size : undefined
       }))
     if (!trimmed && attachments.length === 0 && fileAttachments.length === 0) return
-    if (this.running) throw new Error('当前对话仍在执行中，请等待完成或先停止')
+    const followUp = this.running
 
     // 首次发送时用第一句话作为对话标题
-    if (this.meta.title === '新对话') {
+    if (!followUp && this.meta.title === '新对话') {
       this.updateMeta({
         title: summarizeTitle(trimmed || (attachments.length > 0 ? '[图片]' : '[文件]'))
       })
@@ -206,15 +224,24 @@ export class SessionRuntime {
       files: fileAttachments.length > 0 ? fileAttachments.map((file) => ({ ...file })) : undefined,
       createdAt: Date.now()
     }
-    this.turnStartIndex = this.messages.length
-    this.messages.push(userMessage)
-    this.markDirty(userMessage)
 
-    this.running = true
-    this.interruptedByUser = false
-    this.lastError = undefined
-    this.callbacks.onState(this.meta, this.running)
-    this.flushNow()
+    if (followUp) {
+      // 运行中追加指令：消息进入流式输入队列，并抢占（打断）当前回合让新指令立即执行
+      this.steerSeqs.push(++this.eventSeq)
+      this.messages.push(userMessage)
+      this.markDirty(userMessage)
+      this.flushNow()
+    } else {
+      this.turnStartIndex = this.messages.length
+      this.messages.push(userMessage)
+      this.markDirty(userMessage)
+
+      this.running = true
+      this.interruptedByUser = false
+      this.lastError = undefined
+      this.callbacks.onState(this.meta, this.running)
+      this.flushNow()
+    }
 
     const content: Array<Record<string, unknown>> = []
     if (trimmed) content.push({ type: 'text', text: trimmed })
@@ -244,16 +271,40 @@ export class SessionRuntime {
     } as unknown as SDKUserMessage)
     this.wakeInput?.()
     this.wakeInput = null
+
+    if (followUp) {
+      // 模型正在一次性长回复（如写长文）时，排队消息无法在本次 API 调用中途插入，
+      // 这里主动打断当前回合，让 CLI 立即把新指令作为下一轮执行。
+      this.preemptCurrentTurn()
+    }
+  }
+
+  private preemptCurrentTurn(): void {
+    if (!this.running || !this.q || this.preemptedForSteer) return
+    const q = this.q
+    this.resolveAllPending('已被新的指令打断')
+    this.interruptedByUser = true
+    this.preemptedForSteer = true
+    void q.interrupt().catch((err) => {
+      console.warn('[claude] 打断当前回合失败', err)
+      this.preemptedForSteer = false
+      this.interruptedByUser = false
+    })
   }
 
   async stop(): Promise<void> {
     this.resolveAllPending('用户中断了本次操作')
+    // 丢弃还没送进 SDK 的追加消息，并让 CLI 取消已排队的追加消息
+    this.inputQueue = []
+    this.steerSeqs = []
+    this.preemptedForSteer = false
     if (!this.running) return
     this.interruptedByUser = true
     const q = this.q
     if (q) {
       try {
-        await q.interrupt()
+        const interrupt = q.interrupt.bind(q) as (opts?: { cancelQueued?: boolean }) => Promise<unknown>
+        await interrupt({ cancelQueued: true })
       } catch (err) {
         console.warn('[claude] interrupt 失败', err)
       }
@@ -262,6 +313,7 @@ export class SessionRuntime {
       this.interruptFallbackTimer = setTimeout(() => {
         if (!this.running) return
         this.interruptedByUser = false
+        this.preemptedForSteer = false
         this.finishTurn({
           costUsd: undefined,
           durationMs: undefined,
@@ -348,6 +400,9 @@ export class SessionRuntime {
   close(): void {
     if (this.closed) return
     this.closed = true
+    this.inputQueue = []
+    this.steerSeqs = []
+    this.preemptedForSteer = false
     this.resolveAllPending('会话已关闭')
     if (this.flushTimer) clearTimeout(this.flushTimer)
     if (this.persistTimer) clearTimeout(this.persistTimer)
@@ -470,6 +525,8 @@ export class SessionRuntime {
 
     if (type === 'stream_event') {
       if (record.parent_tool_use_id) return
+      // 被追加指令打断的回合残留事件不再写入界面，等待它自己的 result 结算
+      if (this.preemptedForSteer) return
       const ev = record.event as RawStreamEvent | undefined
       if (ev) this.handleStreamEvent(ev)
       return
@@ -477,6 +534,7 @@ export class SessionRuntime {
 
     if (type === 'assistant') {
       if (record.parent_tool_use_id) return
+      if (this.preemptedForSteer) return
       this.ingestAssistantFallback(record)
       return
     }
@@ -498,6 +556,7 @@ export class SessionRuntime {
       }
       const wasInterrupted = this.interruptedByUser
       this.interruptedByUser = false
+      this.preemptedForSteer = false
       const { turnCostUsd, turnTokens } = this.consumeResultUsage(record)
       if ((turnCostUsd ?? 0) > 0 || (turnTokens ?? 0) > 0) {
         this.callbacks.onUsage({
@@ -507,19 +566,36 @@ export class SessionRuntime {
         })
       }
       const usageInfo = { costUsd: turnCostUsd, tokens: turnTokens }
-      if (wasInterrupted) {
-        this.finishTurn({ stopReason: 'interrupted', isError: false, ...usageInfo })
-      } else {
-        this.finishTurn({
-          ...usageInfo,
-          durationMs: typeof record.duration_ms === 'number' ? record.duration_ms : undefined,
-          stopReason:
-            (typeof record.stop_reason === 'string' && record.stop_reason) ||
-            (typeof record.subtype === 'string' ? record.subtype : undefined),
-          isError: Boolean(record.is_error),
-          errorText: typeof record.result === 'string' && record.is_error ? record.result : undefined
-        })
+      const info: TurnInfo = wasInterrupted
+        ? { stopReason: 'interrupted', isError: false, ...usageInfo }
+        : {
+            ...usageInfo,
+            durationMs: typeof record.duration_ms === 'number' ? record.duration_ms : undefined,
+            stopReason:
+              (typeof record.stop_reason === 'string' && record.stop_reason) ||
+              (typeof record.subtype === 'string' ? record.subtype : undefined),
+            isError: Boolean(record.is_error),
+            errorText:
+              typeof record.result === 'string' && record.is_error ? record.result : undefined
+          }
+      // 有追加指令还没被本轮回答（含停止后刚发送的新指令）：CLI 会为它开启新一轮，
+      // 本轮只结算统计信息并保持运行中状态
+      const unanswered = this.steerSeqs.filter((seq) => seq > this.lastAssistantSeq)
+      if (unanswered.length > 0) {
+        this.steerSeqs = unanswered
+        this.applyTurnSummary(info)
+        this.activeStreamMessageId = null
+        this.turnStartIndex = this.messages.length
+        this.persistNow()
+        this.flushNow()
+        this.callbacks.onState(this.meta, this.running, this.lastError)
+        return
       }
+      if (wasInterrupted) {
+        this.steerSeqs = []
+        this.inputQueue = []
+      }
+      this.finishTurn(info)
       return
     }
     // 其余 SDK 事件（status、thinking_tokens、compact 等）暂不在界面展示
@@ -531,6 +607,7 @@ export class SessionRuntime {
       if (!sdkMessageId) return
       const uiId = `sdk-${sdkMessageId}`
       this.activeStreamMessageId = uiId
+      this.lastAssistantSeq = ++this.eventSeq
       let message = this.messages.find((m) => m.id === uiId)
       if (!message) {
         message = {
@@ -639,6 +716,8 @@ export class SessionRuntime {
       return
     }
     // 没有收到流式事件时（兼容兜底），用完整 assistant 消息构建
+    // 只有新建助手消息才推进序号，避免把追加指令前就已开始的回答误判为已回答追加指令
+    this.lastAssistantSeq = ++this.eventSeq
     const message: ChatMessage = {
       id: uiId,
       role: 'assistant',
@@ -693,16 +772,19 @@ export class SessionRuntime {
     }
   }
 
-  private finishTurn(info: {
-    costUsd?: number
-    tokens?: number
-    durationMs?: number
-    stopReason?: string
-    isError?: boolean
-    errorText?: string
-  }): void {
+  private finishTurn(info: TurnInfo): void {
+    this.applyTurnSummary(info)
     this.running = false
     this.activeStreamMessageId = null
+    this.steerSeqs = []
+    this.inputQueue = []
+    this.persistNow()
+    this.flushNow()
+    this.callbacks.onState(this.meta, this.running, this.lastError)
+  }
+
+  /** 把一轮的用量 / 耗时等信息写到本轮最后一条助手消息上（不改变运行状态） */
+  private applyTurnSummary(info: TurnInfo): void {
     let last = this.findLastAssistant(this.turnStartIndex)
     if (!last && (info.isError || info.errorText)) {
       last = {
@@ -722,9 +804,6 @@ export class SessionRuntime {
       if (info.errorText) last.errorText = info.errorText
       this.markDirty(last)
     }
-    this.persistNow()
-    this.flushNow()
-    this.callbacks.onState(this.meta, this.running, this.lastError)
   }
 
   /**
