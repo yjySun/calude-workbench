@@ -12,6 +12,7 @@ import type {
   SlashCommandInfo,
   TerminalChunkEvent,
   TerminalClearEvent,
+  TerminalCompletionResult,
   TerminalPatch,
   TerminalScript,
   TerminalState,
@@ -121,6 +122,11 @@ export interface ElectronApi {
   listTerminals(workspaceId: string): Promise<TerminalState[]>
   createTerminal(workspaceId: string): Promise<TerminalState>
   runTerminalCommand(terminalId: string, command: string): Promise<void>
+  completeTerminalInput(
+    terminalId: string,
+    input: string,
+    cursor: number
+  ): Promise<TerminalCompletionResult>
   sendTerminalInput(terminalId: string, data: string): Promise<void>
   resizeTerminal(terminalId: string, cols: number, rows: number): Promise<void>
   stopTerminal(terminalId: string): Promise<void>

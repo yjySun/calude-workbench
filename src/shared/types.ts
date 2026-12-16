@@ -457,6 +457,15 @@ export interface TerminalClearEvent {
   terminalId: string
 }
 
+/** 终端输入框 Tab 补全结果 */
+export interface TerminalCompletionResult {
+  /** 需要被替换的输入区间 [start, end) */
+  start: number
+  end: number
+  /** 候选补全文本（已包含路径前缀 / 目录尾斜杠） */
+  candidates: string[]
+}
+
 /** package.json 中可直接运行的脚本 */
 export interface TerminalScript {
   name: string

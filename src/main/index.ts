@@ -2210,6 +2210,17 @@ function registerIpc(): void {
     }
   )
 
+  ipcMain.handle(
+    'terminal:complete',
+    ({ }, payload: { terminalId: string; input: string; cursor: number }) => {
+      return terminals.complete(
+        payload.terminalId,
+        typeof payload.input === 'string' ? payload.input : '',
+        Number(payload.cursor)
+      )
+    }
+  )
+
   ipcMain.handle('terminal:input', ({ }, payload: { terminalId: string; data: string }) => {
     terminals.input(payload.terminalId, typeof payload.data === 'string' ? payload.data : '')
   })

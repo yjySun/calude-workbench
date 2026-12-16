@@ -9,6 +9,7 @@ import { buildClaudeEnv } from './claude'
 import type {
   TerminalChunk,
   TerminalChunkKind,
+  TerminalCompletionResult,
   TerminalPatch,
   TerminalScript,
   TerminalState
@@ -56,6 +57,102 @@ function ensureUtf8Locale(env: Record<string, string>): void {
   delete env.LC_ALL
   delete env.LC_CTYPE
   env.LANG = 'en_US.UTF-8'
+}
+
+const TOKEN_BREAK = /[\s|;&<>()=]/
+const SHELL_BUILTINS = ['cd', 'clear', 'pwd', 'export', 'echo']
+
+/** 光标所在位置是否处于命令名位置（行首、管道/分隔符之后，跳过 FOO=bar 前缀） */
+function isCommandPosition(before: string): boolean {
+  let rest = before
+  let stripped = true
+  while (stripped) {
+    stripped = false
+    const m = /^\s*[A-Za-z_][A-Za-z0-9_]*=(?:'[^']*'|"[^"]*"|\S*)\s+/.exec(rest)
+    if (m) {
+      rest = rest.slice(m[0].length)
+      stripped = true
+    }
+  }
+  const trimmed = rest.trimEnd()
+  if (!trimmed) return true
+  return /(?:&&|\|\||[|;&(])\s*$/.test(trimmed)
+}
+
+function isDirectoryEntry(dir: string, entry: fs.Dirent): boolean {
+  if (entry.isDirectory()) return true
+  if (!entry.isSymbolicLink()) return false
+  try {
+    return fs.statSync(path.join(dir, entry.name)).isDirectory()
+  } catch {
+    return false
+  }
+}
+
+/** 补全文件 / 目录路径，返回包含已输入前缀和目录尾斜杠的候选 */
+function completePath(cwd: string, token: string): string[] {
+  if (token === '~') return ['~/']
+  const sepIdx = Math.max(token.lastIndexOf('/'), token.lastIndexOf('\\'))
+  const displayPrefix = sepIdx >= 0 ? token.slice(0, sepIdx + 1) : ''
+  const base = sepIdx >= 0 ? token.slice(sepIdx + 1) : token
+  const rawDir = sepIdx >= 0 ? token.slice(0, sepIdx) : ''
+  let dir: string
+  if (sepIdx < 0) dir = cwd
+  else if (rawDir === '') dir = path.parse(cwd).root || '/'
+  else if (rawDir === '~') dir = os.homedir()
+  else if (rawDir.startsWith('~/') || rawDir.startsWith('~\\')) {
+    dir = path.join(os.homedir(), rawDir.slice(2))
+  } else if (path.isAbsolute(rawDir)) dir = rawDir
+  else dir = path.resolve(cwd, rawDir)
+
+  let entries: fs.Dirent[]
+  try {
+    entries = fs.readdirSync(dir, { withFileTypes: true })
+  } catch {
+    return []
+  }
+  const out: string[] = []
+  for (const entry of entries) {
+    if (!entry.name.startsWith(base)) continue
+    if (!base.startsWith('.') && entry.name.startsWith('.')) continue
+    const suffix = isDirectoryEntry(dir, entry) ? '/' : ''
+    out.push(`${displayPrefix}${entry.name}${suffix}`)
+  }
+  return out.sort((a, b) => a.localeCompare(b))
+}
+
+/** 补全 PATH 中的可执行命令及常见 shell 内建命令 */
+function completeCommand(token: string): string[] {
+  const results = new Set<string>()
+  for (const builtin of SHELL_BUILTINS) {
+    if (builtin.startsWith(token)) results.add(builtin)
+  }
+  const env = buildClaudeEnv()
+  const pathVar = env.PATH || ''
+  const seenDirs = new Set<string>()
+  for (const dir of pathVar.split(path.delimiter)) {
+    if (!dir || seenDirs.has(dir)) continue
+    seenDirs.add(dir)
+    let entries: fs.Dirent[]
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true })
+    } catch {
+      continue
+    }
+    for (const entry of entries) {
+      if (!entry.name.startsWith(token)) continue
+      if (!token.startsWith('.') && entry.name.startsWith('.')) continue
+      try {
+        const stat = fs.statSync(path.join(dir, entry.name))
+        if (!stat.isFile()) continue
+        if (process.platform !== 'win32' && (stat.mode & 0o111) === 0) continue
+        results.add(entry.name)
+      } catch {
+        // 忽略无权限或已消失的文件
+      }
+    }
+  }
+  return [...results].sort((a, b) => a.localeCompare(b))
 }
 
 function stripQuotes(value: string): string {
@@ -204,6 +301,51 @@ export class TerminalManager {
     proc.onData((data) => this.appendChunk(session, 'stdout', data))
     proc.onExit(({ exitCode, signal }) => finish(exitCode, signal))
     this.emitState(session)
+  }
+
+  /** 计算输入框当前光标处的 Tab 补全候选 */
+  complete(terminalId: string, input: string, cursor: number): TerminalCompletionResult {
+    const session = this.require(terminalId)
+    const text = typeof input === 'string' ? input : ''
+    const pos = Math.max(
+      0,
+      Math.min(Number.isFinite(cursor) ? Math.trunc(cursor) : text.length, text.length)
+    )
+    let start = pos
+    while (start > 0 && !TOKEN_BREAK.test(text[start - 1])) start--
+    const before = text.slice(0, start)
+    const raw = text.slice(start, pos)
+    let quote = ''
+    let token = raw
+    if (token.startsWith('"') || token.startsWith("'")) {
+      quote = token[0]
+      token = token.slice(1)
+    }
+
+    const pathLike =
+      token.includes('/') ||
+      token.includes('\\') ||
+      token.startsWith('~') ||
+      token.startsWith('.')
+    let names: string[]
+    if (pathLike) {
+      names = completePath(session.cwd, token)
+    } else if (isCommandPosition(before)) {
+      names = completeCommand(token)
+      if (names.length === 0) names = completePath(session.cwd, token)
+    } else {
+      names = completePath(session.cwd, token)
+    }
+
+    const seen = new Set<string>()
+    const candidates: string[] = []
+    for (const name of names) {
+      const candidate = quote ? `${quote}${name}` : name
+      if (seen.has(candidate)) continue
+      seen.add(candidate)
+      candidates.push(candidate)
+    }
+    return { start, end: pos, candidates }
   }
 
   input(terminalId: string, data: string): void {

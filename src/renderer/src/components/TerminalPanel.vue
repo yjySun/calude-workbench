@@ -89,6 +89,94 @@ const inputText = ref('')
 const historyIndex = ref(-1)
 let draftBeforeHistory = ''
 
+// ---- Tab 补全 ----
+interface CompletionSession {
+  start: number
+  end: number
+  candidates: string[]
+  index: number
+}
+const completion = ref<CompletionSession | null>(null)
+let completionSeq = 0
+
+function resetCompletion(): void {
+  completionSeq++
+  completion.value = null
+}
+
+function longestCommonPrefix(list: string[]): string {
+  if (list.length === 0) return ''
+  let prefix = list[0]
+  for (let i = 1; i < list.length && prefix; i++) {
+    const other = list[i]
+    let j = 0
+    while (j < prefix.length && j < other.length && prefix[j] === other[j]) j++
+    prefix = prefix.slice(0, j)
+  }
+  return prefix
+}
+
+/** 唯一匹配时补上收尾引号（若有）和空格；目录以 / 结尾则不补 */
+function finalizeCandidate(candidate: string): string {
+  if (candidate.endsWith('/')) return candidate
+  const quote = candidate.startsWith('"') ? '"' : candidate.startsWith("'") ? "'" : ''
+  if (quote && !candidate.endsWith(quote)) return `${candidate}${quote} `
+  return `${candidate} `
+}
+
+function applyCompletionText(text: string): void {
+  const session = completion.value
+  if (!session) return
+  const value = inputText.value
+  inputText.value = value.slice(0, session.start) + text + value.slice(session.end)
+  const caret = session.start + text.length
+  void nextTick(() => {
+    const el = inputRef.value
+    if (el) {
+      el.focus()
+      el.setSelectionRange(caret, caret)
+    }
+  })
+}
+
+async function handleTabCompletion(backward: boolean): Promise<void> {
+  const tab = activeTab.value
+  if (!tab) return
+  const session = completion.value
+  if (session && session.candidates.length > 0) {
+    const step = backward ? -1 : 1
+    session.index = (session.index + step + session.candidates.length) % session.candidates.length
+    applyCompletionText(session.candidates[session.index])
+    return
+  }
+  const el = inputRef.value
+  const cursor = el?.selectionStart ?? inputText.value.length
+  const seq = ++completionSeq
+  let res
+  try {
+    res = await window.api.completeTerminalInput(tab.id, inputText.value, cursor)
+  } catch {
+    return
+  }
+  if (seq !== completionSeq) return
+  if (!res || res.candidates.length === 0) return
+  if (res.candidates.length === 1) {
+    completion.value = { start: res.start, end: res.end, candidates: res.candidates, index: 0 }
+    applyCompletionText(finalizeCandidate(res.candidates[0]))
+    completion.value = null
+    return
+  }
+  const current = inputText.value.slice(res.start, res.end)
+  const common = longestCommonPrefix(res.candidates)
+  completion.value = { start: res.start, end: res.end, candidates: res.candidates, index: -1 }
+  if (common.length > current.length) {
+    applyCompletionText(common)
+  } else {
+    completion.value.index = 0
+    applyCompletionText(res.candidates[0])
+  }
+}
+
 function focusInput(): void {
   void nextTick(() => inputRef.value?.focus())
 }
@@ -148,6 +236,7 @@ function navigateHistory(direction: -1 | 1): void {
   }
   historyIndex.value = next
   inputText.value = next === -1 ? draftBeforeHistory : list[next] ?? ''
+  completion.value = null
   void nextTick(() => {
     const el = inputRef.value
     if (el) el.setSelectionRange(el.value.length, el.value.length)
@@ -158,6 +247,7 @@ async function submit(): Promise<void> {
   const tab = activeTab.value
   if (!tab) return
   const text = inputText.value
+  completion.value = null
   if (tab.running) {
     if (!text.trim()) return
     inputText.value = ''
@@ -185,6 +275,19 @@ async function submit(): Promise<void> {
 function onInputKeydown(e: KeyboardEvent): void {
   const tab = activeTab.value
   if (!tab) return
+  if (e.key === 'Tab' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+    e.preventDefault()
+    void handleTabCompletion(e.shiftKey)
+    return
+  }
+  if (e.key === 'Escape' && completion.value) {
+    e.preventDefault()
+    resetCompletion()
+    return
+  }
+  if (e.key !== 'Shift' && e.key !== 'Control' && e.key !== 'Meta' && e.key !== 'Alt') {
+    completion.value = null
+  }
   if (e.key === 'Enter' && !e.isComposing) {
     e.preventDefault()
     void submit()
@@ -610,6 +713,7 @@ watch(
   (id) => {
     historyIndex.value = -1
     inputText.value = ''
+    resetCompletion()
     if (!id) return
     void nextTick(() => {
       fitVisibleInstance(id)
@@ -646,6 +750,7 @@ watch(
     if (!id) return
     historyIndex.value = -1
     inputText.value = ''
+    resetCompletion()
     void ensureTerminal(id)
   },
   { immediate: true }

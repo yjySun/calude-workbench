@@ -114,6 +114,8 @@ const api: ElectronApi = {
   createTerminal: (workspaceId: string) => ipcRenderer.invoke('terminal:create', workspaceId),
   runTerminalCommand: (terminalId: string, command: string) =>
     ipcRenderer.invoke('terminal:run', { terminalId, command }),
+  completeTerminalInput: (terminalId: string, input: string, cursor: number) =>
+    ipcRenderer.invoke('terminal:complete', { terminalId, input, cursor }),
   sendTerminalInput: (terminalId: string, data: string) =>
     ipcRenderer.invoke('terminal:input', { terminalId, data }),
   resizeTerminal: (terminalId: string, cols: number, rows: number) =>
