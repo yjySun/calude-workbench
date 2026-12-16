@@ -974,9 +974,9 @@ function getModels(): Promise<ModelOption[]> {
 }
 
 /**
- * 仅供未打包的开发模式兜底：osascript 发出的通知归属「脚本编辑器」，
- * 图标是脚本编辑器、点击也会跳到脚本编辑器，正式包不能使用，必须走原生 Notification。
- * 参数通过 argv 传入，避免字符串拼进 AppleScript 被注入。
+ * 未打包的开发模式直接使用 osascript 兜底（见 sendNotification）：osascript 发出的通知
+ * 归属「脚本编辑器」，图标是脚本编辑器、点击也会跳到脚本编辑器，正式包不能使用，
+ * 必须走原生 Notification。参数通过 argv 传入，避免字符串拼进 AppleScript 被注入。
  */
 function showFallbackNotification(title: string, body: string): void {
   if (process.platform !== 'darwin' || app.isPackaged) return
@@ -1015,6 +1015,12 @@ function openSessionFromNotification(sessionId: string): void {
 }
 
 function sendNotification(sessionId: string, title: string, body: string): void {
+  // 未打包的开发模式下，Electron 自身二进制没有可授权的应用身份，原生 Notification
+  // 会以 UNErrorDomain 错误 1（Notifications are not allowed）失败，直接走 osascript 兜底。
+  if (process.platform === 'darwin' && !app.isPackaged) {
+    showFallbackNotification(title, body)
+    return
+  }
   if (!Notification.isSupported()) {
     showFallbackNotification(title, body)
     return
