@@ -509,7 +509,7 @@ async function readGitStatus(workspacePath: string): Promise<GitStatus> {
     const { stdout } = await execFileAsync('git', ['-C', workspacePath, ...args], {
       encoding: 'utf8',
       timeout: 5000,
-      env: { ...process.env, GIT_TERMINAL_PROMPT: '0' }
+      env: gitEnv()
     })
     return stdout.trim()
   }
@@ -586,7 +586,7 @@ async function checkoutWorkspaceBranch(workspacePath: string, branch: string): P
     await execFileAsync('git', ['-C', workspacePath, 'checkout', branch], {
       encoding: 'utf8',
       timeout: 15_000,
-      env: { ...process.env, GIT_TERMINAL_PROMPT: '0' }
+      env: gitEnv()
     })
   } catch (err) {
     const raw = err as { stderr?: string; message?: string }
@@ -596,12 +596,17 @@ async function checkoutWorkspaceBranch(workspacePath: string, branch: string): P
   }
 }
 
+/** git 及其 hooks（husky/lint-staged）需要 node/pnpm，补齐 GUI 启动缺失的 PATH */
+function gitEnv(): NodeJS.ProcessEnv {
+  return { ...buildClaudeEnv(), GIT_TERMINAL_PROMPT: '0' }
+}
+
 async function execGit(workspacePath: string, args: string[], timeout = 15_000): Promise<string> {
   const { stdout } = await execFileAsync('git', ['-C', workspacePath, ...args], {
     encoding: 'utf8',
     timeout,
     maxBuffer: 32 * 1024 * 1024,
-    env: { ...process.env, GIT_TERMINAL_PROMPT: '0' }
+    env: gitEnv()
   })
   return stdout
 }

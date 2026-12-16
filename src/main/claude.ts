@@ -1074,6 +1074,50 @@ function normalizeToolResultContent(content: unknown): string {
   }
 }
 
+/** 读取 nvm 安装的 Node 版本目录（默认版本优先，其余按版本号降序） */
+function collectNvmNodeBinDirs(home: string): string[] {
+  const nvmDir = path.join(home, '.nvm')
+  const versionsDir = path.join(nvmDir, 'versions', 'node')
+  const isDir = (dir: string): boolean => {
+    try {
+      return fs.statSync(dir).isDirectory()
+    } catch {
+      return false
+    }
+  }
+  let versions: string[] = []
+  try {
+    versions = fs.readdirSync(versionsDir).filter((name) => /^v?\d/.test(name))
+  } catch {
+    return []
+  }
+  const parseVersion = (name: string): number[] =>
+    name.replace(/^v/, '').split('.').map((part) => Number(part) || 0)
+  versions.sort((a, b) => {
+    const pa = parseVersion(a)
+    const pb = parseVersion(b)
+    for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+      const diff = (pb[i] ?? 0) - (pa[i] ?? 0)
+      if (diff !== 0) return diff
+    }
+    return 0
+  })
+  let preferred: string | undefined
+  try {
+    const alias = fs.readFileSync(path.join(nvmDir, 'alias', 'default'), 'utf8').trim()
+    if (/^v?\d+(?:\.\d+)*$/.test(alias)) {
+      const normalized = alias.startsWith('v') ? alias : `v${alias}`
+      preferred = versions.find((name) => name === normalized)
+    }
+  } catch {
+    preferred = undefined
+  }
+  const ordered = preferred ? [preferred, ...versions.filter((v) => v !== preferred)] : versions
+  return ordered
+    .map((version) => path.join(versionsDir, version, 'bin'))
+    .filter((dir) => isDir(dir))
+}
+
 export function buildClaudeEnv(): Record<string, string> {
   const env: Record<string, string> = {}
   for (const [key, value] of Object.entries(process.env)) {
@@ -1087,6 +1131,7 @@ export function buildClaudeEnv(): Record<string, string> {
       path.join(home, '.claude', 'local'),
       path.join(appData, 'npm')
     ]
+    if (process.env.NVM_SYMLINK) extraPaths.unshift(process.env.NVM_SYMLINK)
     // Windows 环境变量键不区分大小写，避免同时出现 Path 与 PATH 两个键
     const pathKey = Object.keys(env).find((key) => key.toLowerCase() === 'path') ?? 'Path'
     const current = env[pathKey] || ''
@@ -1094,7 +1139,9 @@ export function buildClaudeEnv(): Record<string, string> {
     env[pathKey] = [...new Set(merged.filter(Boolean))].join(path.delimiter)
     return env
   }
+  // GUI 启动的应用拿不到交互式 shell 里 nvm 注入的 PATH，这里主动补齐 nvm 的 Node/pnpm
   const extraPaths = [
+    ...collectNvmNodeBinDirs(home),
     path.join(home, '.local', 'bin'),
     '/opt/homebrew/bin',
     '/usr/local/bin',
