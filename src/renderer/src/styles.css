@@ -78,6 +78,27 @@
   --hl-deletion-text: #82071e;
   --hl-deletion-bg: #ffebe9;
 
+  /* 内置终端 */
+  --term-bg: #f5f0e7;
+  --term-fg: #2a251d;
+  --term-border: rgba(63, 48, 33, 0.12);
+  --ansi-black: #3b3833;
+  --ansi-red: #c0392b;
+  --ansi-green: #3c7d4f;
+  --ansi-yellow: #8f6a1c;
+  --ansi-blue: #2e6cae;
+  --ansi-magenta: #8a4fa8;
+  --ansi-cyan: #1f7a7a;
+  --ansi-white: #a5a096;
+  --ansi-bright-black: #6d685f;
+  --ansi-bright-red: #e05243;
+  --ansi-bright-green: #4f9c67;
+  --ansi-bright-yellow: #b08728;
+  --ansi-bright-blue: #4b8cd0;
+  --ansi-bright-magenta: #a96cc7;
+  --ansi-bright-cyan: #339e9e;
+  --ansi-bright-white: #d8d3c9;
+
   --font-sans: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', 'Helvetica Neue',
     sans-serif;
   --font-mono: 'SF Mono', ui-monospace, Menlo, Monaco, 'Cascadia Code', monospace;
@@ -161,6 +182,27 @@
   --hl-addition-bg: rgba(70, 149, 74, 0.25);
   --hl-deletion-text: #ffc5c5;
   --hl-deletion-bg: rgba(229, 83, 75, 0.25);
+
+  /* 内置终端（深色） */
+  --term-bg: #161514;
+  --term-fg: #e6e2da;
+  --term-border: rgba(255, 255, 255, 0.08);
+  --ansi-black: #3b3936;
+  --ansi-red: #e06c5f;
+  --ansi-green: #7dc78f;
+  --ansi-yellow: #d9b45a;
+  --ansi-blue: #6fa8e8;
+  --ansi-magenta: #c58ae0;
+  --ansi-cyan: #5fc8c8;
+  --ansi-white: #c9c4bb;
+  --ansi-bright-black: #7a756d;
+  --ansi-bright-red: #f08578;
+  --ansi-bright-green: #96d8a5;
+  --ansi-bright-yellow: #e8c874;
+  --ansi-bright-blue: #8bbcf2;
+  --ansi-bright-magenta: #d6a4ec;
+  --ansi-bright-cyan: #7fdada;
+  --ansi-bright-white: #f2eee6;
 }
 
 * {

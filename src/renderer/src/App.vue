@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { onMounted } from 'vue'
-import { initApp, state } from './store'
+import { activeWorkspace, initApp, state } from './store'
 import Sidebar from './components/Sidebar.vue'
 import ChatView from './components/ChatView.vue'
 import FilePreviewPanel from './components/FilePreviewPanel.vue'
 import PermissionDialog from './components/PermissionDialog.vue'
+import TerminalPanel from './components/TerminalPanel.vue'
 
 onMounted(() => {
   void initApp()
@@ -16,6 +17,7 @@ onMounted(() => {
     <Sidebar />
     <main class="main-pane">
       <ChatView />
+      <TerminalPanel v-if="state.terminalOpen && activeWorkspace" />
     </main>
     <FilePreviewPanel v-if="state.filePreview" />
     <PermissionDialog v-if="state.permissions.length > 0" :request="state.permissions[0]" />

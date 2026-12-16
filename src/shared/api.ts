@@ -10,6 +10,11 @@ import type {
   SessionPatch,
   SessionState,
   SlashCommandInfo,
+  TerminalChunkEvent,
+  TerminalClearEvent,
+  TerminalPatch,
+  TerminalScript,
+  TerminalState,
   Workspace
 } from './types'
 
@@ -64,6 +69,18 @@ export interface ElectronApi {
   listModels(): Promise<ModelOption[]>
   listFiles(workspaceId: string): Promise<string[]>
   readFile(workspaceId: string, filePath: string): Promise<import('./types').FilePreview>
+  /** 内置终端 */
+  listTerminals(workspaceId: string): Promise<TerminalState[]>
+  createTerminal(workspaceId: string): Promise<TerminalState>
+  runTerminalCommand(terminalId: string, command: string): Promise<void>
+  sendTerminalInput(terminalId: string, data: string): Promise<void>
+  stopTerminal(terminalId: string): Promise<void>
+  closeTerminal(terminalId: string): Promise<void>
+  clearTerminal(terminalId: string): Promise<void>
+  listTerminalScripts(workspaceId: string): Promise<TerminalScript[]>
+  onTerminalChunk(cb: (event: TerminalChunkEvent) => void): () => void
+  onTerminalState(cb: (patch: TerminalPatch) => void): () => void
+  onTerminalCleared(cb: (event: TerminalClearEvent) => void): () => void
   startSpeech(): Promise<import('./types').SpeechStartResult>
   stopSpeech(): Promise<void>
   /** 仅 Windows 使用：推送一段 16k 单声道 PCM16 录音数据 */

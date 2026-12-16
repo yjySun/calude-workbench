@@ -21,6 +21,7 @@ import { buildClaudeEnv, SessionRuntime } from './claude'
 import { claudeSpawnOptions } from './claudeSpawn'
 import { disposeSpeech, registerSpeechIpc } from './speech'
 import { Store } from './store'
+import { readTerminalScripts, TerminalManager } from './terminal'
 import type {
   FileAttachment,
   FilePreview,
@@ -38,6 +39,9 @@ import type {
   SessionPatch,
   SessionState,
   SlashCommandInfo,
+  TerminalChunkEvent,
+  TerminalClearEvent,
+  TerminalPatch,
   ThemeSource,
   Workspace
 } from '@shared/types'
@@ -46,6 +50,17 @@ let mainWindow: BrowserWindow | null = null
 let store: Store
 let claudePath: string | null = null
 const runtimes = new Map<string, SessionRuntime>()
+const terminals = new TerminalManager({
+  onChunk(terminalId, chunk) {
+    send('terminal:chunk', { terminalId, chunk } satisfies TerminalChunkEvent)
+  },
+  onState(patch) {
+    send('terminal:state', patch satisfies TerminalPatch)
+  },
+  onCleared(terminalId) {
+    send('terminal:cleared', { terminalId } satisfies TerminalClearEvent)
+  }
+})
 /** 持有通知引用，防止被 GC 回收导致点不开或事件丢失 */
 const activeNotifications = new Set<Notification>()
 
@@ -1147,6 +1162,7 @@ function registerIpc(): void {
     const index = store.getIndex()
     const sessionIds = index.sessions.filter((s) => s.workspaceId === workspaceId).map((s) => s.id)
     for (const id of sessionIds) closeRuntime(id)
+    terminals.closeWorkspace(workspaceId)
     store.removeWorkspace(workspaceId)
     send('workspace:removed', { workspaceId, sessionIds })
     return { sessionIds }
@@ -1365,6 +1381,42 @@ function registerIpc(): void {
     return readWorkspaceFile(getWorkspacePath(payload.workspaceId), payload.path)
   })
 
+  ipcMain.handle('terminal:list', ({ }, workspaceId: string) => {
+    getWorkspacePath(workspaceId)
+    return terminals.list(workspaceId)
+  })
+
+  ipcMain.handle('terminal:create', ({ }, workspaceId: string) => {
+    return terminals.create(workspaceId, getWorkspacePath(workspaceId))
+  })
+
+  ipcMain.handle(
+    'terminal:run',
+    ({ }, payload: { terminalId: string; command: string }) => {
+      terminals.run(payload.terminalId, typeof payload.command === 'string' ? payload.command : '')
+    }
+  )
+
+  ipcMain.handle('terminal:input', ({ }, payload: { terminalId: string; data: string }) => {
+    terminals.input(payload.terminalId, typeof payload.data === 'string' ? payload.data : '')
+  })
+
+  ipcMain.handle('terminal:stop', ({ }, terminalId: string) => {
+    terminals.stop(terminalId)
+  })
+
+  ipcMain.handle('terminal:close', ({ }, terminalId: string) => {
+    terminals.close(terminalId)
+  })
+
+  ipcMain.handle('terminal:clear', ({ }, terminalId: string) => {
+    terminals.clear(terminalId)
+  })
+
+  ipcMain.handle('terminal:scripts', ({ }, workspaceId: string) => {
+    return readTerminalScripts(getWorkspacePath(workspaceId))
+  })
+
   ipcMain.handle(
     'files:importPasted',
     ({ }, payload: { name: string; data: Uint8Array }) => {
@@ -1460,5 +1512,6 @@ app.on('window-all-closed', () => {
 
 app.on('before-quit', () => {
   for (const id of [...runtimes.keys()]) closeRuntime(id)
+  terminals.dispose()
   disposeSpeech()
 })

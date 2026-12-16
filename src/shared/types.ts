@@ -276,6 +276,52 @@ export interface SpeechStartResult {
   error?: string
 }
 
+/** 内置终端输出块的类型 */
+export type TerminalChunkKind = 'command' | 'stdout' | 'stderr' | 'stdin' | 'system'
+
+export interface TerminalChunk {
+  id: number
+  kind: TerminalChunkKind
+  text: string
+}
+
+/** 一个终端标签页的状态快照 */
+export interface TerminalState {
+  id: string
+  workspaceId: string
+  cwd: string
+  running: boolean
+  /** 最近一次执行（或正在执行）的命令 */
+  command?: string
+  exitCode?: number | null
+  chunks: TerminalChunk[]
+}
+
+/** 终端状态变化推送 */
+export interface TerminalPatch {
+  terminalId: string
+  running: boolean
+  cwd: string
+  command?: string
+  exitCode?: number | null
+}
+
+export interface TerminalChunkEvent {
+  terminalId: string
+  chunk: TerminalChunk
+}
+
+export interface TerminalClearEvent {
+  terminalId: string
+}
+
+/** package.json 中可直接运行的脚本 */
+export interface TerminalScript {
+  name: string
+  command: string
+  packageManager: string
+}
+
 /** Windows 渲染进程推送到主进程的录音数据（16kHz 单声道 16-bit PCM） */
 export interface SpeechAudioPayload {
   token: string

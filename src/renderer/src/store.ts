@@ -14,11 +14,25 @@ import type {
   RecentWorkspace,
   SessionState,
   SlashCommandInfo,
+  TerminalChunk,
+  TerminalPatch,
+  TerminalScript,
+  TerminalState,
   ThemeSource,
   TextBlock,
   UsageEntry,
   Workspace
 } from '@shared/types'
+
+export interface TerminalTabView {
+  id: string
+  workspaceId: string
+  cwd: string
+  running: boolean
+  command?: string
+  exitCode?: number | null
+  chunks: TerminalChunk[]
+}
 
 export interface FilePreviewView {
   workspaceId: string
@@ -62,6 +76,14 @@ interface AppState {
   gitLoading: Record<string, boolean>
   /** 侧边栏文件预览面板 */
   filePreview: FilePreviewView | null
+  /** 内置终端面板 */
+  terminalOpen: boolean
+  terminalHeight: number
+  terminals: Record<string, TerminalTabView>
+  /** 工作区 -> 终端标签页顺序 */
+  workspaceTerminals: Record<string, string[]>
+  activeTerminalByWorkspace: Record<string, string | null>
+  terminalScripts: Record<string, TerminalScript[]>
 }
 
 export const state = reactive<AppState>({
@@ -94,7 +116,13 @@ export const state = reactive<AppState>({
   filesLoading: {},
   git: {},
   gitLoading: {},
-  filePreview: null
+  filePreview: null,
+  terminalOpen: false,
+  terminalHeight: 320,
+  terminals: {},
+  workspaceTerminals: {},
+  activeTerminalByWorkspace: {},
+  terminalScripts: {}
 })
 
 let toastTimer: ReturnType<typeof setTimeout> | null = null
@@ -102,6 +130,31 @@ let listenersRegistered = false
 
 const THEME_KEY = 'cw-theme'
 const NOTIFY_KEY = 'cw-notify-enabled'
+const TERMINAL_OPEN_KEY = 'cw-terminal-open'
+const TERMINAL_HEIGHT_KEY = 'cw-terminal-height'
+const MAX_TERMINAL_RENDER_CHARS = 300_000
+
+/** 每个终端当前本地缓存的字符数（用于修剪输出，不需要响应式） */
+const terminalCharCounts = new Map<string, number>()
+const terminalEnsuring = new Map<string, Promise<void>>()
+
+function loadTerminalPreferences(): void {
+  try {
+    if (localStorage.getItem(TERMINAL_OPEN_KEY) === '1') state.terminalOpen = true
+    const height = Number(localStorage.getItem(TERMINAL_HEIGHT_KEY))
+    if (Number.isFinite(height) && height >= 140 && height <= 900) state.terminalHeight = height
+  } catch {
+    // localStorage 不可用时使用默认值
+  }
+}
+
+function persistTerminalOpen(): void {
+  try {
+    localStorage.setItem(TERMINAL_OPEN_KEY, state.terminalOpen ? '1' : '0')
+  } catch {
+    // 忽略持久化失败
+  }
+}
 
 export function setNotifyEnabled(enabled: boolean): void {
   state.notifyEnabled = enabled
@@ -336,6 +389,13 @@ function registerEvents(): void {
       delete state.drafts[id]
       delete state.unread[id]
     }
+    for (const terminalId of state.workspaceTerminals[workspaceId] ?? []) {
+      delete state.terminals[terminalId]
+      terminalCharCounts.delete(terminalId)
+    }
+    delete state.workspaceTerminals[workspaceId]
+    delete state.activeTerminalByWorkspace[workspaceId]
+    delete state.terminalScripts[workspaceId]
     if (state.activeSessionId && sessionIds.includes(state.activeSessionId)) {
       const next = mostRecentSession()
       state.activeSessionId = next?.id ?? null
@@ -378,11 +438,35 @@ function registerEvents(): void {
     if (state.sessions[sessionId]) void selectSession(sessionId)
     else pendingNotifySessionId = sessionId
   })
+
+  window.api.onTerminalChunk(({ terminalId, chunk }) => {
+    const tab = state.terminals[terminalId]
+    if (!tab) return
+    tab.chunks.push(chunk)
+    terminalCharCounts.set(
+      terminalId,
+      (terminalCharCounts.get(terminalId) ?? 0) + chunk.text.length
+    )
+    trimTerminalChunks(tab)
+  })
+
+  window.api.onTerminalState((patch) => {
+    const tab = state.terminals[patch.terminalId]
+    if (tab) applyTerminalPatch(tab, patch)
+  })
+
+  window.api.onTerminalCleared(({ terminalId }) => {
+    const tab = state.terminals[terminalId]
+    if (!tab) return
+    tab.chunks = []
+    terminalCharCounts.set(terminalId, 0)
+  })
 }
 
 export async function initApp(): Promise<void> {
   if (state.ready) return
   loadNotifyPreference()
+  loadTerminalPreferences()
   registerEvents()
   const data = await window.api.init()
   state.claudePath = data.claudePath
@@ -790,6 +874,201 @@ export async function commitWorkspaceChanges(workspaceId: string, push: boolean)
     return false
   } finally {
     await loadGitStatus(workspaceId, true)
+  }
+}
+
+function applyTerminalPatch(tab: TerminalTabView, patch: TerminalPatch): void {
+  tab.cwd = patch.cwd
+  tab.running = patch.running
+  tab.command = patch.command
+  tab.exitCode = patch.exitCode
+}
+
+function trimTerminalChunks(tab: TerminalTabView): void {
+  let total = terminalCharCounts.get(tab.id) ?? 0
+  while (tab.chunks.length > 1 && total > MAX_TERMINAL_RENDER_CHARS) {
+    const removed = tab.chunks.shift()
+    if (!removed) break
+    total -= removed.text.length
+  }
+  terminalCharCounts.set(tab.id, Math.max(0, total))
+}
+
+function setTerminalTabView(snapshot: TerminalState): TerminalTabView {
+  const chunks = snapshot.chunks.map((chunk) => ({ ...chunk }))
+  const view: TerminalTabView = {
+    id: snapshot.id,
+    workspaceId: snapshot.workspaceId,
+    cwd: snapshot.cwd,
+    running: snapshot.running,
+    command: snapshot.command,
+    exitCode: snapshot.exitCode,
+    chunks
+  }
+  state.terminals[view.id] = view
+  terminalCharCounts.set(
+    view.id,
+    chunks.reduce((sum, chunk) => sum + chunk.text.length, 0)
+  )
+  trimTerminalChunks(view)
+  const order = state.workspaceTerminals[view.workspaceId] ?? []
+  if (!order.includes(view.id)) {
+    state.workspaceTerminals[view.workspaceId] = [...order, view.id]
+  }
+  return view
+}
+
+function replaceWorkspaceTerminals(workspaceId: string, list: TerminalState[]): void {
+  const previous = state.workspaceTerminals[workspaceId] ?? []
+  const nextIds = list.map((snapshot) => snapshot.id)
+  for (const oldId of previous) {
+    if (!nextIds.includes(oldId)) {
+      delete state.terminals[oldId]
+      terminalCharCounts.delete(oldId)
+    }
+  }
+  for (const snapshot of list) setTerminalTabView(snapshot)
+  state.workspaceTerminals[workspaceId] = nextIds
+  const active = state.activeTerminalByWorkspace[workspaceId]
+  if (!active || !nextIds.includes(active)) {
+    state.activeTerminalByWorkspace[workspaceId] = nextIds[nextIds.length - 1] ?? null
+  }
+}
+
+export function setTerminalOpen(open: boolean): void {
+  state.terminalOpen = open
+  persistTerminalOpen()
+}
+
+export function toggleTerminalPanel(): void {
+  setTerminalOpen(!state.terminalOpen)
+}
+
+export function setTerminalHeight(height: number): void {
+  const clamped = Math.max(140, Math.min(900, Math.round(height)))
+  state.terminalHeight = clamped
+  try {
+    localStorage.setItem(TERMINAL_HEIGHT_KEY, String(clamped))
+  } catch {
+    // 忽略持久化失败
+  }
+}
+
+/** 首次为工作区打开终端面板时，拉取已有终端；没有则新建一个 */
+export function ensureTerminal(workspaceId: string): Promise<void> {
+  if (!workspaceId) return Promise.resolve()
+  const inflight = terminalEnsuring.get(workspaceId)
+  if (inflight) return inflight
+  const task = (async () => {
+    try {
+      const list = await window.api.listTerminals(workspaceId)
+      replaceWorkspaceTerminals(workspaceId, Array.isArray(list) ? list : [])
+      if ((state.workspaceTerminals[workspaceId] ?? []).length === 0) {
+        const created = await window.api.createTerminal(workspaceId)
+        const view = setTerminalTabView(created)
+        state.activeTerminalByWorkspace[workspaceId] = view.id
+      }
+      void loadTerminalScripts(workspaceId)
+    } catch (err) {
+      showToast(`打开终端失败：${cleanErrorMessage(err)}`)
+    } finally {
+      terminalEnsuring.delete(workspaceId)
+    }
+  })()
+  terminalEnsuring.set(workspaceId, task)
+  return task
+}
+
+export async function createTerminal(workspaceId: string): Promise<string | null> {
+  if (!workspaceId) return null
+  try {
+    const snapshot = await window.api.createTerminal(workspaceId)
+    const view = setTerminalTabView(snapshot)
+    state.activeTerminalByWorkspace[workspaceId] = view.id
+    state.terminalOpen = true
+    persistTerminalOpen()
+    return view.id
+  } catch (err) {
+    showToast(`新建终端失败：${cleanErrorMessage(err)}`)
+    return null
+  }
+}
+
+export async function closeTerminal(terminalId: string): Promise<void> {
+  const tab = state.terminals[terminalId]
+  if (!tab) return
+  const workspaceId = tab.workspaceId
+  try {
+    await window.api.closeTerminal(terminalId)
+  } catch (err) {
+    console.warn('[terminal] 关闭终端失败', err)
+  }
+  delete state.terminals[terminalId]
+  terminalCharCounts.delete(terminalId)
+  const remaining = (state.workspaceTerminals[workspaceId] ?? []).filter((id) => id !== terminalId)
+  state.workspaceTerminals[workspaceId] = remaining
+  if (state.activeTerminalByWorkspace[workspaceId] === terminalId) {
+    state.activeTerminalByWorkspace[workspaceId] = remaining[remaining.length - 1] ?? null
+  }
+}
+
+export async function runTerminalCommand(terminalId: string, command: string): Promise<boolean> {
+  const tab = state.terminals[terminalId]
+  if (!tab) return false
+  const trimmed = command.trim()
+  if (!trimmed) return false
+  if (tab.running) {
+    showToast('当前终端正在执行命令，请先停止或新建终端')
+    return false
+  }
+  try {
+    await window.api.runTerminalCommand(terminalId, trimmed)
+    return true
+  } catch (err) {
+    showToast(`执行失败：${cleanErrorMessage(err)}`)
+    return false
+  }
+}
+
+export async function sendTerminalInput(terminalId: string, data: string): Promise<boolean> {
+  try {
+    await window.api.sendTerminalInput(terminalId, data)
+    return true
+  } catch (err) {
+    showToast(`发送输入失败：${cleanErrorMessage(err)}`)
+    return false
+  }
+}
+
+export async function stopTerminal(terminalId: string): Promise<void> {
+  try {
+    await window.api.stopTerminal(terminalId)
+  } catch (err) {
+    showToast(`停止失败：${cleanErrorMessage(err)}`)
+  }
+}
+
+export async function clearTerminal(terminalId: string): Promise<void> {
+  const tab = state.terminals[terminalId]
+  if (tab) {
+    tab.chunks = []
+    terminalCharCounts.set(terminalId, 0)
+  }
+  try {
+    await window.api.clearTerminal(terminalId)
+  } catch (err) {
+    showToast(`清空失败：${cleanErrorMessage(err)}`)
+  }
+}
+
+export async function loadTerminalScripts(workspaceId: string): Promise<void> {
+  if (!workspaceId) return
+  try {
+    const list = await window.api.listTerminalScripts(workspaceId)
+    state.terminalScripts[workspaceId] = Array.isArray(list) ? list : []
+  } catch (err) {
+    console.warn('[terminal] 读取脚本列表失败', err)
+    state.terminalScripts[workspaceId] = []
   }
 }
 

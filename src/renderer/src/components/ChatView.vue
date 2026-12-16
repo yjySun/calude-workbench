@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { AlertTriangle, Folder, Loader2, Search, Sparkles, X } from 'lucide-vue-next'
+import { AlertTriangle, Folder, Loader2, Search, Sparkles, SquareTerminal, X } from 'lucide-vue-next'
 import {
   activeMessages,
   activeRunning,
@@ -9,7 +9,8 @@ import {
   loadSession,
   loadWorkspaceFiles,
   openFolder,
-  state
+  state,
+  toggleTerminalPanel
 } from '../store'
 import MessageItem from './MessageItem.vue'
 import MessageRail from './MessageRail.vue'
@@ -22,6 +23,7 @@ const scroller = ref<HTMLDivElement | null>(null)
 let stickToBottom = true
 const searchShortcutTitle =
   window.api?.platform === 'darwin' ? '搜索对话内容（⌘F）' : '搜索对话内容（Ctrl+F）'
+const terminalShortcutTitle = '打开/关闭终端（Ctrl + `）'
 
 const examples = [
   '介绍一下这个项目的结构和主要模块',
@@ -225,6 +227,17 @@ function onGlobalKeydown(e: KeyboardEvent): void {
     if (!activeSession.value) return
     e.preventDefault()
     searchOpen.value = true
+  } else if (
+    e.ctrlKey &&
+    !e.metaKey &&
+    !e.altKey &&
+    !e.shiftKey &&
+    e.code === 'Backquote'
+  ) {
+    // 与 VS Code 一致：Ctrl + ` 开关终端面板
+    if (!activeWorkspace.value) return
+    e.preventDefault()
+    toggleTerminalPanel()
   } else if (e.key === 'Escape' && searchOpen.value) {
     closeSearch()
   }
@@ -275,6 +288,15 @@ function useExample(text: string): void {
       </div>
 
       <div class="header-controls">
+        <button
+          v-if="activeWorkspace"
+          class="header-icon-btn"
+          :class="{ active: state.terminalOpen }"
+          :title="terminalShortcutTitle"
+          @click="toggleTerminalPanel"
+        >
+          <SquareTerminal :size="15" />
+        </button>
         <button
           v-if="activeSession && messageList.length > 0"
           class="header-icon-btn"
@@ -468,6 +490,11 @@ function useExample(text: string): void {
 .header-icon-btn:hover {
   background: var(--bg-hover);
   color: var(--text);
+}
+
+.header-icon-btn.active {
+  background: var(--accent-soft);
+  color: var(--accent);
 }
 
 .running-pill {

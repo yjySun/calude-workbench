@@ -67,6 +67,17 @@ const api: ElectronApi = {
   listFiles: (workspaceId: string) => ipcRenderer.invoke('files:list', workspaceId),
   readFile: (workspaceId: string, filePath: string) =>
     ipcRenderer.invoke('files:read', { workspaceId, path: filePath }),
+  listTerminals: (workspaceId: string) => ipcRenderer.invoke('terminal:list', workspaceId),
+  createTerminal: (workspaceId: string) => ipcRenderer.invoke('terminal:create', workspaceId),
+  runTerminalCommand: (terminalId: string, command: string) =>
+    ipcRenderer.invoke('terminal:run', { terminalId, command }),
+  sendTerminalInput: (terminalId: string, data: string) =>
+    ipcRenderer.invoke('terminal:input', { terminalId, data }),
+  stopTerminal: (terminalId: string) => ipcRenderer.invoke('terminal:stop', terminalId),
+  closeTerminal: (terminalId: string) => ipcRenderer.invoke('terminal:close', terminalId),
+  clearTerminal: (terminalId: string) => ipcRenderer.invoke('terminal:clear', terminalId),
+  listTerminalScripts: (workspaceId: string) =>
+    ipcRenderer.invoke('terminal:scripts', workspaceId),
   startSpeech: () => ipcRenderer.invoke('speech:start'),
   stopSpeech: () => ipcRenderer.invoke('speech:stop'),
   sendSpeechAudio: (token, pcm) => ipcRenderer.send('speech:audio', { token, pcm }),
@@ -81,7 +92,10 @@ const api: ElectronApi = {
   onQuestionRequest: (cb) => subscribe('question:request', cb),
   onQuestionResolved: (cb) => subscribe('question:resolved', cb),
   onUsageEntry: (cb) => subscribe('usage:entry', cb),
-  onNotifyClick: (cb) => subscribe('notify:click', cb)
+  onNotifyClick: (cb) => subscribe('notify:click', cb),
+  onTerminalChunk: (cb) => subscribe('terminal:chunk', cb),
+  onTerminalState: (cb) => subscribe('terminal:state', cb),
+  onTerminalCleared: (cb) => subscribe('terminal:cleared', cb)
 }
 
 contextBridge.exposeInMainWorld('api', api)
