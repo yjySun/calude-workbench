@@ -1807,6 +1807,8 @@ function registerIpc(): void {
     }
     const same = store.getIndex().workspaces.find((w) => w.path === dir)
     if (same) {
+      // 重新添加已归档的项目时自动取消归档
+      if (same.archived) store.setWorkspaceArchived(same.id, false)
       store.recordRecentWorkspace({ name: same.name, path: same.path })
       return same
     }
@@ -1830,6 +1832,14 @@ function registerIpc(): void {
   ipcMain.handle('workspace:reorder', ({ }, orderedIds: string[]) => {
     store.reorderWorkspaces(Array.isArray(orderedIds) ? orderedIds : [])
   })
+
+  ipcMain.handle(
+    'workspace:setArchived',
+    ({ }, payload: { workspaceId: string; archived: boolean }) => {
+      const workspace = store.setWorkspaceArchived(payload.workspaceId, Boolean(payload.archived))
+      if (!workspace) throw new Error('工作区不存在')
+    }
+  )
 
   ipcMain.handle('workspace:remove', ({ }, workspaceId: string) => {
     const index = store.getIndex()

@@ -39,6 +39,7 @@ import {
   setNotifyEnabled,
   setSessionArchived,
   setSessionsArchived,
+  setWorkspaceArchived,
   showToast,
   state
 } from '../store'
@@ -55,7 +56,6 @@ type ContextMenuState =
   | { kind: 'sessions'; sessionIds: string[]; x: number; y: number }
 const contextMenu = ref<ContextMenuState | null>(null)
 const CONTEXT_MENU_WIDTH = 168
-const CONTEXT_MENU_HEIGHT = 100
 
 const selectedSessionIds = ref<Set<string>>(new Set())
 const selectionAnchorId = ref<string | null>(null)
@@ -198,13 +198,28 @@ function matchesQuery(session: SessionState): boolean {
   return session.title.toLowerCase().includes(query.value)
 }
 
+const activeWorkspaces = computed<Workspace[]>(() => state.workspaces.filter((w) => !w.archived))
+
+function matchesWorkspaceQuery(ws: Workspace): boolean {
+  if (!query.value) return true
+  if (ws.name.toLowerCase().includes(query.value)) return true
+  return Object.values(state.sessions).some(
+    (s) => s.workspaceId === ws.id && matchesQuery(s)
+  )
+}
+
 const visibleWorkspaces = computed<Workspace[]>(() => {
-  if (!query.value) return state.workspaces
-  return state.workspaces.filter((ws) => sessionsOfWorkspace(ws.id).some(matchesQuery))
+  if (!query.value) return activeWorkspaces.value
+  return activeWorkspaces.value.filter((ws) => sessionsOfWorkspace(ws.id).some(matchesQuery))
 })
 
+const archivedWorkspaces = computed<Workspace[]>(() =>
+  state.workspaces.filter((w) => w.archived === true && matchesWorkspaceQuery(w))
+)
 const archivedList = computed(() => archivedSessions().filter(matchesQuery))
-const archivedCount = computed(() => archivedSessions().length)
+const archivedCount = computed(
+  () => state.workspaces.filter((w) => w.archived === true).length + archivedSessions().length
+)
 
 function isCollapsed(id: string): boolean {
   return state.collapsed[id] === true
@@ -265,7 +280,7 @@ function formatRelativeTime(ts: number, current: number): string {
 async function onQuickNewSession(): Promise<void> {
   let wsId: string | undefined
   if (state.activeSessionId) wsId = state.sessions[state.activeSessionId]?.workspaceId
-  if (!wsId) wsId = state.workspaces[0]?.id
+  if (!wsId) wsId = activeWorkspaces.value[0]?.id
   if (!wsId) {
     const ws = await addWorkspace()
     wsId = ws?.id
@@ -330,8 +345,10 @@ async function onRemoveWorkspace(workspace: Workspace): Promise<void> {
 function onWorkspaceContextMenu(e: MouseEvent, workspace: Workspace): void {
   e.preventDefault()
   recentOpen.value = false
+  const itemCount = 4 // 打开所在文件夹、复制全路径、归档/取消归档、删除
+  const height = 8 + itemCount * 28 + 9
   const x = Math.min(e.clientX, window.innerWidth - CONTEXT_MENU_WIDTH - 8)
-  const y = Math.min(e.clientY, window.innerHeight - CONTEXT_MENU_HEIGHT - 8)
+  const y = Math.min(e.clientY, window.innerHeight - height - 8)
   contextMenu.value = {
     kind: 'workspace',
     workspaceId: workspace.id,
@@ -340,11 +357,35 @@ function onWorkspaceContextMenu(e: MouseEvent, workspace: Workspace): void {
   }
 }
 
+async function onArchiveWorkspace(workspace: Workspace): Promise<void> {
+  await setWorkspaceArchived(workspace.id, true)
+  showToast(`已归档项目「${workspace.name}」`)
+}
+
+async function onUnarchiveWorkspace(workspace: Workspace): Promise<void> {
+  await setWorkspaceArchived(workspace.id, false)
+  showToast(`已取消归档项目「${workspace.name}」`)
+}
+
+function onContextArchiveWorkspace(): void {
+  const ws = contextWorkspace()
+  closeContextMenu()
+  if (!ws) return
+  if (ws.archived) void onUnarchiveWorkspace(ws)
+  else void onArchiveWorkspace(ws)
+}
+
+function workspaceSessionCount(ws: Workspace): number {
+  return sessionsOfWorkspace(ws.id).length
+}
+
 function contextWorkspace(): Workspace | undefined {
   const menu = contextMenu.value
   if (!menu || menu.kind !== 'workspace') return undefined
   return state.workspaces.find((w) => w.id === menu.workspaceId)
 }
+
+const contextWorkspaceArchived = computed(() => contextWorkspace()?.archived === true)
 
 function onContextOpenFolder(): void {
   const ws = contextWorkspace()
@@ -771,7 +812,38 @@ function onSessionDrop(e: DragEvent, session: SessionState): void {
       </button>
 
       <div v-if="state.archivedOpen" class="archived-list">
-        <div v-if="archivedList.length === 0" class="session-empty">暂无已归档会话</div>
+        <div
+          v-if="archivedWorkspaces.length === 0 && archivedList.length === 0"
+          class="session-empty"
+        >
+          暂无已归档内容
+        </div>
+        <div
+          v-for="ws in archivedWorkspaces"
+          :key="ws.id"
+          class="session-item archived-ws-item"
+          :title="`${ws.path}（${workspaceSessionCount(ws)} 个对话）`"
+        >
+          <Folder :size="14" :stroke-width="1.8" class="folder-icon" />
+          <span class="session-title">{{ ws.name }}</span>
+          <span class="archived-ws-count">{{ workspaceSessionCount(ws) }}</span>
+          <div class="session-actions">
+            <button
+              class="icon-btn"
+              title="取消归档项目"
+              @click.stop="onUnarchiveWorkspace(ws)"
+            >
+              <ArchiveRestore :size="11" />
+            </button>
+            <button
+              class="icon-btn danger"
+              title="删除项目"
+              @click.stop="onRemoveWorkspace(ws)"
+            >
+              <X :size="11" />
+            </button>
+          </div>
+        </div>
         <div
           v-for="session in archivedList"
           :key="session.id"
@@ -855,15 +927,21 @@ function onSessionDrop(e: DragEvent, session: SessionState): void {
     </div>
 
     <div class="ws-scroll">
-      <div v-if="state.workspaces.length === 0 && !query" class="empty-hint">
-        <p>还没有工作区。<br />添加一个本地文件夹，开始使用 Claude。</p>
-        <button class="empty-add-btn" @click="onAddWorkspace">
-          <Plus :size="14" />
-          <span>添加工作区</span>
-        </button>
+      <div v-if="activeWorkspaces.length === 0 && !query" class="empty-hint">
+        <template v-if="state.workspaces.length === 0">
+          <p>还没有工作区。<br />添加一个本地文件夹，开始使用 Claude。</p>
+          <button class="empty-add-btn" @click="onAddWorkspace">
+            <Plus :size="14" />
+            <span>添加工作区</span>
+          </button>
+        </template>
+        <p v-else>所有项目已归档，可在上方「已归档」中展开并恢复。</p>
       </div>
 
-      <div v-else-if="visibleWorkspaces.length === 0 && archivedList.length === 0" class="empty-hint">
+      <div
+        v-else-if="visibleWorkspaces.length === 0 && archivedWorkspaces.length === 0 && archivedList.length === 0"
+        class="empty-hint"
+      >
         <p>没有找到匹配的会话。</p>
       </div>
 
@@ -1008,6 +1086,12 @@ function onSessionDrop(e: DragEvent, session: SessionState): void {
           <Copy :size="13" :stroke-width="1.8" />
           <span>复制项目全路径</span>
         </button>
+        <button class="context-item" @click="onContextArchiveWorkspace">
+          <ArchiveRestore v-if="contextWorkspaceArchived" :size="13" :stroke-width="1.8" />
+          <Archive v-else :size="13" :stroke-width="1.8" />
+          <span>{{ contextWorkspaceArchived ? '取消归档' : '归档' }}</span>
+        </button>
+        <div class="context-divider"></div>
         <button class="context-item danger" @click="onContextRemoveWorkspace">
           <Trash2 :size="13" :stroke-width="1.8" />
           <span>删除</span>
@@ -1262,6 +1346,22 @@ function onSessionDrop(e: DragEvent, session: SessionState): void {
 
 .archived-list {
   padding-bottom: 1px;
+}
+
+.session-item.archived-ws-item {
+  margin-left: 6px;
+  padding-left: 6px;
+}
+
+.archived-ws-count {
+  flex-shrink: 0;
+  font-size: 11.5px;
+  color: var(--text-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.archived-ws-item:hover .archived-ws-count {
+  display: none;
 }
 
 /* 项目 */

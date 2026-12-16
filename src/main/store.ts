@@ -132,6 +132,15 @@ export class Store {
     this.writeIndex()
   }
 
+  setWorkspaceArchived(workspaceId: string, archived: boolean): Workspace | undefined {
+    const workspace = this.index.workspaces.find((w) => w.id === workspaceId)
+    if (!workspace) return undefined
+    if (archived) workspace.archived = true
+    else delete workspace.archived
+    this.writeIndex()
+    return workspace
+  }
+
   removeWorkspace(workspaceId: string): string[] {
     const removedSessionIds = this.index.sessions
       .filter((s) => s.workspaceId === workspaceId)

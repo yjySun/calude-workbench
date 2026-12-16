@@ -33,6 +33,7 @@ export interface ElectronApi {
   reorderWorkspaces(orderedIds: string[]): Promise<void>
   reorderSessions(workspaceId: string, orderedIds: string[]): Promise<void>
   removeWorkspace(id: string): Promise<{ sessionIds: string[] }>
+  setWorkspaceArchived(id: string, archived: boolean): Promise<void>
   createSession(workspaceId: string): Promise<SessionState>
   deleteSession(id: string): Promise<void>
   setSessionArchived(id: string, archived: boolean): Promise<void>

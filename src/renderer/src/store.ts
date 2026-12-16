@@ -374,9 +374,17 @@ function removeSessionLocal(sessionId: string): void {
   }
 }
 
+function isWorkspaceArchived(workspaceId: string): boolean {
+  return state.workspaces.find((w) => w.id === workspaceId)?.archived === true
+}
+
 function mostRecentSession(): SessionState | null {
-  const active = Object.values(state.sessions).filter((s) => !s.archived)
-  const all = (active.length > 0 ? active : Object.values(state.sessions)).sort(
+  // 已归档项目里的会话不再参与自动切换
+  const candidates = Object.values(state.sessions).filter(
+    (s) => !isWorkspaceArchived(s.workspaceId)
+  )
+  const active = candidates.filter((s) => !s.archived)
+  const all = (active.length > 0 ? active : candidates).sort(
     (a, b) => b.updatedAt - a.updatedAt
   )
   return all[0] ?? null
@@ -535,7 +543,9 @@ export async function initApp(): Promise<void> {
     : null
   pendingNotifySessionId = null
   const preferred = notifiedSession
-    ?? (data.lastActiveSessionId && state.sessions[data.lastActiveSessionId]
+    ?? (data.lastActiveSessionId
+      && state.sessions[data.lastActiveSessionId]
+      && !isWorkspaceArchived(state.sessions[data.lastActiveSessionId].workspaceId)
       ? data.lastActiveSessionId
       : mostRecentSession()?.id ?? null)
   if (preferred) {
@@ -626,10 +636,14 @@ export async function setSessionsArchived(sessionIds: string[], archived: boolea
 export async function addWorkspace(path?: string): Promise<Workspace | null> {
   try {
     const workspace = await window.api.addWorkspace(path)
-    if (workspace && !state.workspaces.some((w) => w.id === workspace.id)) {
-      state.workspaces.unshift(workspace)
-    }
     if (workspace) {
+      const existing = state.workspaces.find((w) => w.id === workspace.id)
+      if (existing) {
+        // 重新添加已归档的项目时，主进程会取消归档，这里同步本地状态
+        existing.archived = undefined
+      } else {
+        state.workspaces.unshift(workspace)
+      }
       state.collapsed[workspace.id] = false
       void loadGitStatus(workspace.id)
     }
@@ -637,6 +651,29 @@ export async function addWorkspace(path?: string): Promise<Workspace | null> {
   } catch (err) {
     showToast(cleanErrorMessage(err))
     return null
+  }
+}
+
+export async function setWorkspaceArchived(
+  workspaceId: string,
+  archived: boolean
+): Promise<void> {
+  const workspace = state.workspaces.find((w) => w.id === workspaceId)
+  if (!workspace) return
+  const prev = workspace.archived
+  workspace.archived = archived || undefined
+  try {
+    await window.api.setWorkspaceArchived(workspaceId, archived)
+    const active = state.activeSessionId ? state.sessions[state.activeSessionId] : undefined
+    if (archived && active?.workspaceId === workspaceId) {
+      const next = mostRecentSession()
+      state.activeSessionId = next?.id ?? null
+      void window.api.setActiveSession(state.activeSessionId)
+      if (state.activeSessionId) await loadSession(state.activeSessionId)
+    }
+  } catch (err) {
+    workspace.archived = prev
+    showToast(cleanErrorMessage(err))
   }
 }
 

@@ -12,6 +12,7 @@ export interface Workspace {
   name: string
   path: string
   createdAt: number
+  archived?: boolean
 }
 
 /** 最近添加过的项目目录，用于快速重新添加 */
