@@ -417,6 +417,12 @@ export async function deleteSession(sessionId: string): Promise<void> {
   }
 }
 
+export async function deleteSessions(sessionIds: string[]): Promise<void> {
+  for (const sessionId of sessionIds) {
+    await deleteSession(sessionId)
+  }
+}
+
 export async function setSessionArchived(sessionId: string, archived: boolean): Promise<void> {
   const session = state.sessions[sessionId]
   if (!session) return
@@ -433,6 +439,12 @@ export async function setSessionArchived(sessionId: string, archived: boolean): 
   } catch (err) {
     session.archived = prev
     showToast(cleanErrorMessage(err))
+  }
+}
+
+export async function setSessionsArchived(sessionIds: string[], archived: boolean): Promise<void> {
+  for (const sessionId of sessionIds) {
+    await setSessionArchived(sessionId, archived)
   }
 }
 

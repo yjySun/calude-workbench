@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   Archive,
   ArchiveRestore,
@@ -21,6 +21,7 @@ import {
   archivedSessions,
   createSession,
   deleteSession,
+  deleteSessions,
   listRecentWorkspaces,
   openFolder,
   removeRecentWorkspace,
@@ -31,6 +32,7 @@ import {
   sessionsOfWorkspace,
   setNotifyEnabled,
   setSessionArchived,
+  setSessionsArchived,
   showToast,
   state
 } from '../store'
@@ -42,16 +44,32 @@ const now = ref(Date.now())
 const recentOpen = ref(false)
 const recentList = ref<RecentWorkspace[]>([])
 const projectSection = ref<HTMLElement | null>(null)
-const contextMenu = ref<{ workspaceId: string; x: number; y: number } | null>(null)
+type ContextMenuState =
+  | { kind: 'workspace'; workspaceId: string; x: number; y: number }
+  | { kind: 'sessions'; sessionIds: string[]; x: number; y: number }
+const contextMenu = ref<ContextMenuState | null>(null)
 const CONTEXT_MENU_WIDTH = 168
 const CONTEXT_MENU_HEIGHT = 76
+
+const selectedSessionIds = ref<Set<string>>(new Set())
+const selectionAnchorId = ref<string | null>(null)
 
 function closeContextMenu(): void {
   contextMenu.value = null
 }
 
+function clearSelection(): void {
+  if (selectedSessionIds.value.size === 0 && selectionAnchorId.value === null) return
+  selectedSessionIds.value = new Set()
+  selectionAnchorId.value = null
+}
+
 function onDocMousedown(e: MouseEvent): void {
   if (contextMenu.value) closeContextMenu()
+  if (selectedSessionIds.value.size > 0) {
+    const target = e.target instanceof Element ? e.target : null
+    if (!target?.closest('.session-item, .context-menu')) clearSelection()
+  }
   if (!recentOpen.value) return
   const el = projectSection.value
   if (el && e.target instanceof Node && el.contains(e.target)) return
@@ -61,6 +79,7 @@ function onDocMousedown(e: MouseEvent): void {
 function onDocKeydown(e: KeyboardEvent): void {
   if (e.key === 'Escape') {
     if (contextMenu.value) closeContextMenu()
+    else if (selectedSessionIds.value.size > 0) clearSelection()
     if (recentOpen.value) recentOpen.value = false
   }
 }
@@ -302,12 +321,18 @@ function onWorkspaceContextMenu(e: MouseEvent, workspace: Workspace): void {
   recentOpen.value = false
   const x = Math.min(e.clientX, window.innerWidth - CONTEXT_MENU_WIDTH - 8)
   const y = Math.min(e.clientY, window.innerHeight - CONTEXT_MENU_HEIGHT - 8)
-  contextMenu.value = { workspaceId: workspace.id, x: Math.max(8, x), y: Math.max(8, y) }
+  contextMenu.value = {
+    kind: 'workspace',
+    workspaceId: workspace.id,
+    x: Math.max(8, x),
+    y: Math.max(8, y)
+  }
 }
 
 function contextWorkspace(): Workspace | undefined {
-  const id = contextMenu.value?.workspaceId
-  return id ? state.workspaces.find((w) => w.id === id) : undefined
+  const menu = contextMenu.value
+  if (!menu || menu.kind !== 'workspace') return undefined
+  return state.workspaces.find((w) => w.id === menu.workspaceId)
 }
 
 function onContextOpenFolder(): void {
@@ -326,16 +351,214 @@ async function onDeleteSession(sessionId: string, title: string): Promise<void> 
   const ok = window.confirm(`删除对话「${title}」？\n该对话的本地记录将被删除，且无法恢复。`)
   if (!ok) return
   await deleteSession(sessionId)
+  dropSelected(sessionId)
 }
 
 async function onArchive(session: SessionState): Promise<void> {
   await setSessionArchived(session.id, true)
+  dropSelected(session.id)
 }
 
 function onSelectSession(sessionId: string): void {
   state.searchQuery = ''
   void selectSession(sessionId)
 }
+
+/* 多选：仅限同一项目（工作区）内。⌘/Ctrl+左键切换单项，Shift+左键按当前可见顺序选中区间，右键出批量菜单 */
+function isSelected(sessionId: string): boolean {
+  return selectedSessionIds.value.has(sessionId)
+}
+
+function selectionWorkspaceId(): string | null {
+  for (const id of selectedSessionIds.value) {
+    const wsId = state.sessions[id]?.workspaceId
+    if (wsId) return wsId
+  }
+  return null
+}
+
+function dropSelected(sessionId: string): void {
+  if (!selectedSessionIds.value.has(sessionId)) return
+  const next = new Set(selectedSessionIds.value)
+  next.delete(sessionId)
+  selectedSessionIds.value = next
+  if (next.size === 0) selectionAnchorId.value = null
+}
+
+function toggleSelected(sessionId: string): void {
+  const session = state.sessions[sessionId]
+  if (!session) return
+  const next = new Set(selectedSessionIds.value)
+  if (next.has(sessionId)) {
+    next.delete(sessionId)
+  } else {
+    const wsId = selectionWorkspaceId()
+    // 跨项目不允许累加：选区换到新项目时只保留当前点击项
+    if (wsId && wsId !== session.workspaceId) next.clear()
+    next.add(sessionId)
+  }
+  selectedSessionIds.value = next
+  selectionAnchorId.value = next.size === 0 ? null : sessionId
+}
+
+/** 与 DOM 渲染顺序一致：已归档（展开时）在前，其后是各工作区的可见会话 */
+const visibleSessionOrder = computed<string[]>(() => {
+  const ids: string[] = []
+  if (state.archivedOpen) {
+    for (const session of archivedList.value) ids.push(session.id)
+  }
+  for (const ws of visibleWorkspaces.value) {
+    if (isCollapsed(ws.id) && !query.value) continue
+    for (const session of shownSessions(ws)) ids.push(session.id)
+  }
+  return ids
+})
+
+function selectRangeTo(sessionId: string): void {
+  const session = state.sessions[sessionId]
+  const order = visibleSessionOrder.value
+  if (!session || order.indexOf(sessionId) < 0) {
+    clearSelection()
+    return
+  }
+  // 范围只在点击项所属项目内计算，跨项目不会选中
+  const scoped = order.filter((id) => state.sessions[id]?.workspaceId === session.workspaceId)
+  const targetIdx = scoped.indexOf(sessionId)
+  let anchor = selectionAnchorId.value
+  let anchorIdx = anchor ? scoped.indexOf(anchor) : -1
+  if (anchorIdx < 0) {
+    // 没有显式锚点（或锚点在别的项目）时，把当前打开的对话当作起点：只要它是「选中/高亮」状态即可
+    const active = state.activeSessionId
+    const activeIdx = active ? scoped.indexOf(active) : -1
+    if (activeIdx >= 0) {
+      anchor = active
+      anchorIdx = activeIdx
+    }
+  }
+  if (anchorIdx < 0) {
+    selectedSessionIds.value = new Set([sessionId])
+    selectionAnchorId.value = sessionId
+    return
+  }
+  selectionAnchorId.value = anchor
+  const start = Math.min(anchorIdx, targetIdx)
+  const end = Math.max(anchorIdx, targetIdx)
+  selectedSessionIds.value = new Set(scoped.slice(start, end + 1))
+}
+
+function onSessionClick(e: MouseEvent, session: SessionState): void {
+  if (e.metaKey || e.ctrlKey) {
+    e.preventDefault()
+    toggleSelected(session.id)
+    return
+  }
+  if (e.shiftKey) {
+    e.preventDefault()
+    selectRangeTo(session.id)
+    return
+  }
+  clearSelection()
+  onSelectSession(session.id)
+}
+
+function onSessionContextMenu(e: MouseEvent, session: SessionState): void {
+  e.preventDefault()
+  e.stopPropagation()
+  recentOpen.value = false
+  if (!selectedSessionIds.value.has(session.id)) {
+    selectedSessionIds.value = new Set([session.id])
+    selectionAnchorId.value = session.id
+  }
+  const ids = [...selectedSessionIds.value].filter(
+    (id) => state.sessions[id]?.workspaceId === session.workspaceId
+  )
+  if (ids.length === 0) {
+    clearSelection()
+    contextMenu.value = null
+    return
+  }
+  selectedSessionIds.value = new Set(ids)
+  const activeCount = ids.filter((id) => !state.sessions[id]?.archived).length
+  const archivedCount = ids.length - activeCount
+  const itemCount =
+    (activeCount > 0 ? 1 : 0) + (archivedCount > 0 ? 1 : 0) + 1 + (ids.length > 1 ? 1 : 0)
+  const dividerCount = 1 + (ids.length > 1 ? 1 : 0)
+  const height = 8 + itemCount * 28 + dividerCount * 9
+  const x = Math.min(e.clientX, window.innerWidth - CONTEXT_MENU_WIDTH - 8)
+  const y = Math.min(e.clientY, window.innerHeight - height - 8)
+  contextMenu.value = {
+    kind: 'sessions',
+    sessionIds: ids,
+    x: Math.max(8, x),
+    y: Math.max(8, y)
+  }
+}
+
+const contextSessions = computed<SessionState[]>(() => {
+  const menu = contextMenu.value
+  if (!menu || menu.kind !== 'sessions') return []
+  return menu.sessionIds
+    .map((id) => state.sessions[id])
+    .filter((s): s is SessionState => !!s)
+})
+
+const contextSessionCount = computed(() => contextSessions.value.length)
+const contextActiveIds = computed(() =>
+  contextSessions.value.filter((s) => !s.archived).map((s) => s.id)
+)
+const contextArchivedIds = computed(() =>
+  contextSessions.value.filter((s) => s.archived).map((s) => s.id)
+)
+
+function withCount(label: string, count: number): string {
+  return count > 1 ? `${label}（${count} 个）` : label
+}
+
+async function archiveSessions(ids: string[], archived: boolean): Promise<void> {
+  await setSessionsArchived(ids, archived)
+  clearSelection()
+  const verb = archived ? '已归档' : '已取消归档'
+  showToast(ids.length > 1 ? `${verb} ${ids.length} 个对话` : `${verb}对话`)
+}
+
+function onContextArchive(archived: boolean): void {
+  const ids = archived ? [...contextActiveIds.value] : [...contextArchivedIds.value]
+  closeContextMenu()
+  if (ids.length > 0) void archiveSessions(ids, archived)
+}
+
+async function deleteSessionsAndClear(ids: string[]): Promise<void> {
+  await deleteSessions(ids)
+  clearSelection()
+  showToast(`已删除 ${ids.length} 个对话`)
+}
+
+function onContextDelete(): void {
+  const sessions = contextSessions.value
+  closeContextMenu()
+  if (sessions.length === 0) return
+  if (sessions.length === 1) {
+    void onDeleteSession(sessions[0].id, sessions[0].title)
+    return
+  }
+  const running = sessions.filter((s) => s.running).length
+  const runningHint = running > 0 ? `\n其中 ${running} 个正在执行，将被中断。` : ''
+  const ok = window.confirm(
+    `删除 ${sessions.length} 个对话？\n选中对话的本地记录将被删除，且无法恢复。${runningHint}`
+  )
+  if (!ok) return
+  void deleteSessionsAndClear(sessions.map((s) => s.id))
+}
+
+function onContextCancelSelection(): void {
+  closeContextMenu()
+  clearSelection()
+}
+
+watch(
+  () => state.searchQuery,
+  () => clearSelection()
+)
 
 /* 拖拽排序：项目（工作区）与会话各自在同一层级内上下拖动 */
 type DragKind = 'workspace' | 'session'
@@ -410,6 +633,10 @@ function onWorkspaceDrop(e: DragEvent, ws: Workspace): void {
 
 function onSessionDragStart(e: DragEvent, session: SessionState): void {
   if (e.target instanceof Element && e.target.closest('button')) {
+    e.preventDefault()
+    return
+  }
+  if (selectedSessionIds.value.size > 1) {
     e.preventDefault()
     return
   }
@@ -516,9 +743,13 @@ function onSessionDrop(e: DragEvent, session: SessionState): void {
           v-for="session in archivedList"
           :key="session.id"
           class="session-item"
-          :class="{ active: state.activeSessionId === session.id }"
+          :class="{
+            active: state.activeSessionId === session.id,
+            selected: isSelected(session.id)
+          }"
           :title="`${workspaceName(session.workspaceId)} / ${session.title}`"
-          @click="onSelectSession(session.id)"
+          @click="onSessionClick($event, session)"
+          @contextmenu="onSessionContextMenu($event, session)"
         >
           <span class="session-title">{{ session.title }}</span>
           <span v-if="state.unread[session.id]" class="unread-dot" title="有新回复"></span>
@@ -658,6 +889,7 @@ function onSessionDrop(e: DragEvent, session: SessionState): void {
             class="session-item"
             :class="{
               active: state.activeSessionId === session.id,
+              selected: isSelected(session.id),
               running: session.running,
               'drag-source': dragKind === 'session' && draggingSessionId === session.id,
               'drop-before':
@@ -666,7 +898,8 @@ function onSessionDrop(e: DragEvent, session: SessionState): void {
                 dragKind === 'session' && dropSession?.id === session.id && dropSession.position === 'after'
             }"
             :draggable="true"
-            @click="onSelectSession(session.id)"
+            @click="onSessionClick($event, session)"
+            @contextmenu="onSessionContextMenu($event, session)"
             @dragstart="onSessionDragStart($event, session)"
             @dragover="onSessionDragOver($event, session)"
             @drop="onSessionDrop($event, session)"
@@ -717,14 +950,46 @@ function onSessionDrop(e: DragEvent, session: SessionState): void {
       @mousedown.stop
       @contextmenu.prevent
     >
-      <button class="context-item" @click="onContextOpenFolder">
-        <FolderOpen :size="13" :stroke-width="1.8" />
-        <span>打开所在文件夹</span>
-      </button>
-      <button class="context-item danger" @click="onContextRemoveWorkspace">
-        <Trash2 :size="13" :stroke-width="1.8" />
-        <span>删除</span>
-      </button>
+      <template v-if="contextMenu.kind === 'workspace'">
+        <button class="context-item" @click="onContextOpenFolder">
+          <FolderOpen :size="13" :stroke-width="1.8" />
+          <span>打开所在文件夹</span>
+        </button>
+        <button class="context-item danger" @click="onContextRemoveWorkspace">
+          <Trash2 :size="13" :stroke-width="1.8" />
+          <span>删除</span>
+        </button>
+      </template>
+      <template v-else>
+        <button
+          v-if="contextActiveIds.length > 0"
+          class="context-item"
+          @click="onContextArchive(true)"
+        >
+          <Archive :size="13" :stroke-width="1.8" />
+          <span>{{ withCount('归档', contextActiveIds.length) }}</span>
+        </button>
+        <button
+          v-if="contextArchivedIds.length > 0"
+          class="context-item"
+          @click="onContextArchive(false)"
+        >
+          <ArchiveRestore :size="13" :stroke-width="1.8" />
+          <span>{{ withCount('取消归档', contextArchivedIds.length) }}</span>
+        </button>
+        <div class="context-divider"></div>
+        <button class="context-item danger" @click="onContextDelete">
+          <Trash2 :size="13" :stroke-width="1.8" />
+          <span>{{ withCount('删除', contextSessionCount) }}</span>
+        </button>
+        <template v-if="contextSessionCount > 1">
+          <div class="context-divider"></div>
+          <button class="context-item" @click="onContextCancelSelection">
+            <X :size="13" :stroke-width="1.8" />
+            <span>取消选择</span>
+          </button>
+        </template>
+      </template>
     </div>
 
     <div class="sidebar-footer">
@@ -1304,6 +1569,7 @@ function onSessionDrop(e: DragEvent, session: SessionState): void {
   color: var(--text-secondary);
   font-size: 13px;
   min-width: 0;
+  user-select: none;
   transition: background 0.1s;
 }
 
@@ -1316,6 +1582,13 @@ function onSessionDrop(e: DragEvent, session: SessionState): void {
   background: var(--bg-active);
   color: var(--text);
   font-weight: 500;
+}
+
+.session-item.selected,
+.session-item.selected:hover {
+  background: var(--accent-soft);
+  color: var(--text);
+  box-shadow: inset 2px 0 0 var(--accent);
 }
 
 .session-item.running {
@@ -1425,7 +1698,7 @@ function onSessionDrop(e: DragEvent, session: SessionState): void {
   color: var(--text);
 }
 
-/* 工作区右键菜单 */
+/* 工作区 / 会话右键菜单 */
 .context-menu {
   position: fixed;
   z-index: 100;
@@ -1435,6 +1708,13 @@ function onSessionDrop(e: DragEvent, session: SessionState): void {
   border: 1px solid var(--border-strong);
   border-radius: 9px;
   box-shadow: var(--shadow-pop);
+  user-select: none;
+}
+
+.context-divider {
+  height: 1px;
+  margin: 4px 4px;
+  background: var(--border);
 }
 
 .context-item {
