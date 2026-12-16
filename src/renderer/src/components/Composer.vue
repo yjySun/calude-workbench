@@ -1,7 +1,13 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { ArrowUp, ChevronDown, Folder, LoaderCircle, Mic, Square, X } from 'lucide-vue-next'
-import type { ImageAttachment, PermissionMode, SlashCommandInfo, SpeechEvent } from '@shared/types'
+import { ArrowUp, ChevronDown, FileText, Folder, LoaderCircle, Mic, Square, X } from 'lucide-vue-next'
+import type {
+  FileAttachment,
+  ImageAttachment,
+  PermissionMode,
+  SlashCommandInfo,
+  SpeechEvent
+} from '@shared/types'
 import {
   activeRunning,
   activeSession,
@@ -9,6 +15,7 @@ import {
   loadModels,
   loadSkills,
   loadWorkspaceFiles,
+  openFilePreview,
   sendMessage,
   setModel,
   setPermissionMode,
@@ -86,13 +93,16 @@ const text = computed<string>({
 
 const canSend = computed(
   () =>
-    (text.value.trim().length > 0 || attachments.value.length > 0) &&
+    (text.value.trim().length > 0 ||
+      attachments.value.length > 0 ||
+      fileAttachments.value.length > 0) &&
     !activeRunning.value &&
     speechState.value === 'idle'
 )
 
 const MAX_ATTACHMENTS = 8
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024
+const MAX_FILE_BYTES = 50 * 1024 * 1024
 const IMAGE_TYPE_MAP: Record<string, string> = {
   'image/png': 'image/png',
   'image/jpeg': 'image/jpeg',
@@ -100,49 +110,209 @@ const IMAGE_TYPE_MAP: Record<string, string> = {
   'image/gif': 'image/gif',
   'image/webp': 'image/webp'
 }
+const IMAGE_EXT_MAP: Record<string, string> = {
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  gif: 'image/gif',
+  webp: 'image/webp'
+}
 
 const attachments = ref<ImageAttachment[]>([])
+const fileAttachments = ref<FileAttachment[]>([])
 const previewSrc = ref('')
+
+function attachmentCount(): number {
+  return attachments.value.length + fileAttachments.value.length
+}
+
+function formatFileSize(bytes: number | undefined): string {
+  if (typeof bytes !== 'number' || !Number.isFinite(bytes) || bytes <= 0) return ''
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(bytes < 10 * 1024 ? 1 : 0)} KB`
+  return `${(bytes / 1024 / 1024).toFixed(bytes < 10 * 1024 * 1024 ? 1 : 0)} MB`
+}
+
+function fileBasename(filePath: string): string {
+  const normalized = filePath.replace(/\\/g, '/')
+  const name = normalized.slice(normalized.lastIndexOf('/') + 1)
+  return name || normalized || '文件'
+}
+
+function getLocalFilePath(file: File): string {
+  try {
+    return window.api.getPathForFile(file) || ''
+  } catch {
+    return ''
+  }
+}
+
+function resolveImageType(file: File, itemType?: string): string | null {
+  for (const candidate of [itemType, file.type]) {
+    const mapped = IMAGE_TYPE_MAP[(candidate || '').toLowerCase()]
+    if (mapped) return mapped
+  }
+  const ext = /\.([a-zA-Z0-9]+)$/.exec(file.name || '')?.[1]?.toLowerCase()
+  return ext ? IMAGE_EXT_MAP[ext] ?? null : null
+}
+
+function addFileAttachment(input: { name?: string; path: string; size?: number }): void {
+  if (!input.path) return
+  if (fileAttachments.value.some((file) => file.path === input.path)) {
+    showToast('该文件已在附件中')
+    return
+  }
+  fileAttachments.value.push({
+    id: `file-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+    name: input.name || fileBasename(input.path),
+    path: input.path,
+    size: input.size && input.size > 0 ? input.size : undefined
+  })
+}
 
 function readFileAsDataUrl(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader()
     reader.onload = () => resolve(String(reader.result ?? ''))
-    reader.onerror = () => reject(reader.error ?? new Error('读取图片失败'))
+    reader.onerror = () => reject(reader.error ?? new Error('读取文件失败'))
     reader.readAsDataURL(file)
   })
 }
 
-async function addImageFiles(files: Array<{ file: File; type?: string }>): Promise<void> {
+async function addImageFile(file: File, mediaType: string, sessionAtPaste: string): Promise<void> {
+  if (file.size > MAX_IMAGE_BYTES) {
+    const localPath = getLocalFilePath(file)
+    if (localPath) {
+      addFileAttachment({ name: file.name || fileBasename(localPath), path: localPath, size: file.size })
+      showToast('图片超过 5MB，已作为本地文件附加')
+    } else {
+      showToast('单张图片不能超过 5MB')
+    }
+    return
+  }
+  try {
+    const raw = await readFileAsDataUrl(file)
+    const dataUrl = raw.replace(/^data:[^;]*;/, `data:${mediaType};`)
+    // 读取期间可能已切换会话或已移除，避免串会话
+    if (!sessionId.value || sessionId.value !== sessionAtPaste) return
+    attachments.value.push({
+      id: `img-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+      mediaType,
+      dataUrl,
+      name: file.name || undefined
+    })
+  } catch (err) {
+    showToast(err instanceof Error ? err.message : '读取图片失败')
+  }
+}
+
+async function addGenericFile(file: File, sessionAtPaste: string): Promise<void> {
+  // 优先直接引用本地路径（不复制内容，支持任意大小与二进制文件）
+  const localPath = getLocalFilePath(file)
+  if (localPath) {
+    addFileAttachment({ name: file.name || fileBasename(localPath), path: localPath, size: file.size })
+    return
+  }
+  // 剪贴板只提供了文件数据（无本地路径）时，保存到应用数据目录后再引用
+  if (file.size > MAX_FILE_BYTES) {
+    showToast(`单个文件不能超过 ${formatFileSize(MAX_FILE_BYTES)}`)
+    return
+  }
+  try {
+    const buffer = await file.arrayBuffer()
+    if (!sessionId.value || sessionId.value !== sessionAtPaste) return
+    const imported = await window.api.importPastedFile(file.name || 'file', new Uint8Array(buffer))
+    if (!sessionId.value || sessionId.value !== sessionAtPaste) return
+    addFileAttachment({ name: imported.name, path: imported.path, size: imported.size })
+  } catch (err) {
+    showToast(err instanceof Error ? `保存文件失败：${err.message}` : '保存文件失败')
+  }
+}
+
+async function addPastedFiles(files: Array<{ file: File; type?: string }>): Promise<void> {
+  if (files.length === 0) return
+  const sessionAtPaste = sessionId.value
+  if (!sessionAtPaste) return
   for (const { file, type } of files) {
-    if (attachments.value.length >= MAX_ATTACHMENTS) {
-      showToast(`最多只能添加 ${MAX_ATTACHMENTS} 张图片`)
+    if (attachmentCount() >= MAX_ATTACHMENTS) {
+      showToast(`最多只能添加 ${MAX_ATTACHMENTS} 个附件`)
       break
     }
-    const mediaType = IMAGE_TYPE_MAP[(file.type || type || '').toLowerCase()]
-    if (!mediaType) {
-      showToast('仅支持粘贴 PNG、JPG、GIF、WebP 图片')
-      continue
-    }
-    if (file.size > MAX_IMAGE_BYTES) {
-      showToast('单张图片不能超过 5MB')
-      continue
-    }
-    try {
-      const raw = await readFileAsDataUrl(file)
-      const dataUrl = raw.replace(/^data:[^;]*;/, `data:${mediaType};`)
-      // 读取期间可能已切换会话或已移除，避免串会话
-      if (!sessionId.value) continue
-      attachments.value.push({
-        id: `img-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-        mediaType,
-        dataUrl,
-        name: file.name || undefined
-      })
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : '读取图片失败')
+    const imageType = resolveImageType(file, type)
+    if (imageType) await addImageFile(file, imageType, sessionAtPaste)
+    else await addGenericFile(file, sessionAtPaste)
+  }
+}
+
+function collectPastedFiles(clipboardData: DataTransfer): Array<{ file: File; type?: string }> {
+  const result: Array<{ file: File; type?: string }> = []
+  const seen = new Set<string>()
+  const add = (file: File | null, type?: string): void => {
+    if (!file) return
+    const key = `${file.name}|${file.size}|${file.lastModified}|${file.type || type || ''}`
+    if (seen.has(key)) return
+    seen.add(key)
+    result.push({ file, type: type || file.type })
+  }
+  if (clipboardData.files && clipboardData.files.length > 0) {
+    for (const file of Array.from(clipboardData.files)) add(file)
+  }
+  if (clipboardData.items) {
+    for (const item of Array.from(clipboardData.items)) {
+      if (item.kind === 'file') add(item.getAsFile(), item.type)
     }
   }
+  return result
+}
+
+function fileUrlToLocalPath(url: string): string {
+  try {
+    const parsed = new URL(url)
+    if (parsed.protocol !== 'file:') return ''
+    let pathname = decodeURIComponent(parsed.pathname)
+    if (parsed.host && parsed.host !== 'localhost') return `//${parsed.host}${pathname}`
+    if (/^\/[a-zA-Z]:\//.test(pathname)) pathname = pathname.slice(1)
+    return pathname
+  } catch {
+    return ''
+  }
+}
+
+/** 某些平台复制文件时只提供 text/uri-list（file:// 链接），作为 files 为空时的兜底 */
+function parseFileUrlList(raw: string): string[] {
+  const paths: string[] = []
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim()
+    if (!trimmed || trimmed.startsWith('#') || !trimmed.startsWith('file://')) continue
+    const localPath = fileUrlToLocalPath(trimmed)
+    if (localPath && !paths.includes(localPath)) paths.push(localPath)
+  }
+  return paths
+}
+
+/** 从 Finder / 资源管理器复制文件时，剪贴板里的文字通常只是文件名或路径，无需再插入输入框 */
+function isFileMetaText(plainText: string, files: File[]): boolean {
+  const lines = plainText
+    .split(/\r?\n/)
+    .map((line) => line.trim().replace(/^["']|["']$/g, ''))
+    .filter(Boolean)
+  if (lines.length === 0) return false
+  const meta = new Set<string>()
+  for (const file of files) {
+    if (file.name) meta.add(file.name)
+    const localPath = getLocalFilePath(file)
+    if (localPath) {
+      meta.add(localPath)
+      const url = `file://${localPath}`
+      meta.add(url)
+      try {
+        meta.add(decodeURI(url))
+      } catch {
+        // 忽略非法 URI
+      }
+    }
+  }
+  return lines.every((line) => meta.has(line))
 }
 
 function insertTextAtCaret(insert: string): void {
@@ -168,25 +338,40 @@ function onPaste(event: ClipboardEvent): void {
   if (speechState.value !== 'idle') return
   const clipboardData = event.clipboardData
   if (!clipboardData) return
-  const items = clipboardData.items
-  if (!items) return
-  const files: Array<{ file: File; type: string }> = []
-  for (const item of items) {
-    if (item.kind === 'file' && item.type.startsWith('image/')) {
-      const file = item.getAsFile()
-      if (file) files.push({ file, type: item.type })
+  const files = collectPastedFiles(clipboardData)
+  if (files.length === 0) {
+    const uriPaths = parseFileUrlList(clipboardData.getData('text/uri-list') || '')
+    if (uriPaths.length === 0) return
+    event.preventDefault()
+    for (const localPath of uriPaths) {
+      if (attachmentCount() >= MAX_ATTACHMENTS) {
+        showToast(`最多只能添加 ${MAX_ATTACHMENTS} 个附件`)
+        break
+      }
+      addFileAttachment({ path: localPath })
     }
+    return
   }
-  if (files.length === 0) return
   event.preventDefault()
-  // 剪贴板同时带文字（如图文混排内容）时，把文字一并插入输入框
+  // 图文混排内容时把文字一并插入输入框；纯文件复制带来的文件名/路径不插入
   const plainText = clipboardData.getData('text/plain')
-  if (plainText) insertTextAtCaret(plainText)
-  void addImageFiles(files)
+  if (plainText && !isFileMetaText(plainText, files.map(({ file }) => file))) {
+    insertTextAtCaret(plainText)
+  }
+  void addPastedFiles(files)
 }
 
 function removeAttachment(id: string): void {
   attachments.value = attachments.value.filter((img) => img.id !== id)
+}
+
+function removeFileAttachment(id: string): void {
+  fileAttachments.value = fileAttachments.value.filter((file) => file.id !== id)
+}
+
+function previewPastedFile(file: FileAttachment): void {
+  if (!workspaceId.value) return
+  void openFilePreview(workspaceId.value, file.path)
 }
 
 const caret = ref(0)
@@ -489,11 +674,13 @@ async function submit(): Promise<void> {
   if (!id || activeRunning.value || speechState.value !== 'idle') return
   const content = text.value.trim()
   const images = attachments.value.slice()
-  if (!content && images.length === 0) return
-  const ok = await sendMessage(content, images)
+  const files = fileAttachments.value.slice()
+  if (!content && images.length === 0 && files.length === 0) return
+  const ok = await sendMessage(content, images, files)
   if (ok) {
     text.value = ''
     attachments.value = []
+    fileAttachments.value = []
     emit('sent')
   }
   await nextTick()
@@ -886,6 +1073,7 @@ watch(
 watch(sessionId, () => {
   cancelVoice()
   attachments.value = []
+  fileAttachments.value = []
   previewSrc.value = ''
   void nextTick(() => {
     resize()
@@ -999,7 +1187,7 @@ onBeforeUnmount(() => {
       </div>
     </Transition>
     <div class="composer" :class="{ focused: false }">
-      <div v-if="attachments.length > 0" class="attachment-row">
+      <div v-if="attachments.length > 0 || fileAttachments.length > 0" class="attachment-row">
         <div v-for="img in attachments" :key="img.id" class="attachment-item">
           <button
             type="button"
@@ -1018,6 +1206,26 @@ onBeforeUnmount(() => {
             <X :size="12" />
           </button>
         </div>
+        <div v-for="file in fileAttachments" :key="file.id" class="file-chip" :title="file.path">
+          <button
+            type="button"
+            class="file-chip-main"
+            :title="`点击预览 ${file.path}`"
+            @click="previewPastedFile(file)"
+          >
+            <FileText :size="14" class="file-chip-icon" />
+            <span class="file-chip-name">{{ file.name }}</span>
+          </button>
+          <span v-if="file.size" class="file-chip-size">{{ formatFileSize(file.size) }}</span>
+          <button
+            type="button"
+            class="file-chip-remove"
+            title="移除文件"
+            @click="removeFileAttachment(file.id)"
+          >
+            <X :size="12" />
+          </button>
+        </div>
       </div>
       <div class="composer-input-wrap">
         <div ref="mirrorRef" class="composer-mirror" aria-hidden="true"><span v-for="(seg, idx) in mentionSegments" :key="idx" class="mirror-seg" :class="{ 'mention-token': seg.kind === 'file', 'skill-token': seg.kind === 'skill' }">{{ seg.text }}</span><span>&#8203;</span></div>
@@ -1026,7 +1234,7 @@ onBeforeUnmount(() => {
           v-model="text"
           class="composer-input"
           rows="1"
-          placeholder="输入消息，让 Claude 在工作区中执行任务…（/ 选择技能，@ 引用文件，可粘贴图片）"
+          placeholder="输入消息，让 Claude 在工作区中执行任务…（/ 选择技能，@ 引用文件，可粘贴图片或文件）"
           spellcheck="false"
           :readonly="speechState !== 'idle'"
           @input="onInput"
@@ -1166,7 +1374,7 @@ onBeforeUnmount(() => {
           正在录音并实时转写，再次点击麦克风结束 · Esc 取消
         </template>
         <template v-else-if="speechState === 'stopping'">正在完成转写…</template>
-        <template v-else>Enter 发送 · Shift+Enter 换行 · / 技能 · @ 文件 · 可粘贴图片</template>
+        <template v-else>Enter 发送 · Shift+Enter 换行 · / 技能 · @ 文件 · 可粘贴图片/文件</template>
       </span>
       <span v-if="activeWorkspace" class="cwd" :title="activeWorkspace.path">
         <Folder :size="12" />
@@ -1345,8 +1553,76 @@ onBeforeUnmount(() => {
 .attachment-row {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: 8px;
   padding: 2px 2px 4px 6px;
+}
+
+.file-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  max-width: 280px;
+  height: 38px;
+  padding: 0 4px 0 4px;
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  background: var(--bg-subtle);
+  flex-shrink: 0;
+}
+
+.file-chip-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 4px 6px;
+  color: var(--text);
+  cursor: pointer;
+}
+
+.file-chip-main:hover .file-chip-name {
+  color: var(--accent-strong);
+}
+
+.file-chip-icon {
+  flex-shrink: 0;
+  color: var(--text-muted);
+}
+
+.file-chip-name {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition: color 0.12s;
+}
+
+.file-chip-size {
+  flex-shrink: 0;
+  font-size: 10.5px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+  padding-right: 2px;
+}
+
+.file-chip-remove {
+  flex-shrink: 0;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-secondary);
+  transition: background 0.12s, color 0.12s;
+}
+
+.file-chip-remove:hover {
+  background: var(--danger-soft);
+  color: var(--danger);
 }
 
 .attachment-item {

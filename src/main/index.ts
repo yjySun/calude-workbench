@@ -22,6 +22,7 @@ import { claudeSpawnOptions } from './claudeSpawn'
 import { disposeSpeech, registerSpeechIpc } from './speech'
 import { Store } from './store'
 import type {
+  FileAttachment,
   FilePreview,
   GitCommitResult,
   GitStatus,
@@ -405,6 +406,26 @@ const LANGUAGE_BY_EXT: Record<string, string> = {
 function isPathInside(root: string, target: string): boolean {
   const rel = path.relative(root, target)
   return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel))
+}
+
+const MAX_PASTED_FILE_BYTES = 50 * 1024 * 1024
+
+async function savePastedFile(
+  name: string,
+  data: Uint8Array
+): Promise<{ name: string; path: string; size: number }> {
+  if (!data || typeof data.byteLength !== 'number') throw new Error('无效的文件内容')
+  if (data.byteLength > MAX_PASTED_FILE_BYTES) {
+    throw new Error(`单个文件不能超过 ${MAX_PASTED_FILE_BYTES / 1024 / 1024}MB`)
+  }
+  const originalName = path.basename(String(name || 'file').replace(/\\/g, '/')) || 'file'
+  const safeName =
+    originalName.replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_').trim() || 'file'
+  const dir = path.join(app.getPath('userData'), 'attachments')
+  await fs.promises.mkdir(dir, { recursive: true })
+  const filePath = path.join(dir, `${Date.now()}-${randomUUID().slice(0, 8)}-${safeName}`)
+  await fs.promises.writeFile(filePath, Buffer.from(data.buffer, data.byteOffset, data.byteLength))
+  return { name: originalName, path: filePath, size: data.byteLength }
 }
 
 async function readWorkspaceFile(workspacePath: string, requestedPath: string): Promise<FilePreview> {
@@ -1183,11 +1204,23 @@ function registerIpc(): void {
 
   ipcMain.handle(
     'chat:send',
-    async ({ }, payload: { sessionId: string; text: string; images?: ImageAttachment[] }) => {
+    async (
+      { },
+      payload: {
+        sessionId: string
+        text: string
+        images?: ImageAttachment[]
+        files?: FileAttachment[]
+      }
+    ) => {
       const meta = store.getSessionMeta(payload.sessionId)
       if (!meta) throw new Error('会话不存在')
       const runtime = getOrCreateRuntime(meta)
-      await runtime.send(payload.text ?? '', Array.isArray(payload.images) ? payload.images : [])
+      await runtime.send(
+        payload.text ?? '',
+        Array.isArray(payload.images) ? payload.images : [],
+        Array.isArray(payload.files) ? payload.files : []
+      )
       store.setLastActiveSession(meta.id)
     }
   )
@@ -1326,6 +1359,13 @@ function registerIpc(): void {
   ipcMain.handle('files:read', ({ }, payload: { workspaceId: string; path: string }) => {
     return readWorkspaceFile(getWorkspacePath(payload.workspaceId), payload.path)
   })
+
+  ipcMain.handle(
+    'files:importPasted',
+    ({ }, payload: { name: string; data: Uint8Array }) => {
+      return savePastedFile(payload?.name, payload?.data)
+    }
+  )
 
   registerSpeechIpc((event) => send('speech:event', event))
 }

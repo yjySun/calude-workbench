@@ -86,6 +86,7 @@ function messageText(msg: ChatMessage): string {
     .trim()
   if (text) return text
   if (msg.images && msg.images.length > 0) return `[图片 ×${msg.images.length}]`
+  if (msg.files && msg.files.length > 0) return `[文件 ×${msg.files.length}]`
   return '（空消息）'
 }
 

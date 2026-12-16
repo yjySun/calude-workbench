@@ -14,6 +14,7 @@ import type {
 import type {
   Block,
   ChatMessage,
+  FileAttachment,
   ImageAttachment,
   PermissionMode,
   PermissionRequest,
@@ -163,16 +164,30 @@ export class SessionRuntime {
     return this.lastError
   }
 
-  async send(text: string, images: ImageAttachment[] = []): Promise<void> {
+  async send(
+    text: string,
+    images: ImageAttachment[] = [],
+    files: FileAttachment[] = []
+  ): Promise<void> {
     if (this.closed) throw new Error('会话已关闭')
     const trimmed = text.trim()
     const attachments = (Array.isArray(images) ? images : []).filter(isSendableImage)
-    if (!trimmed && attachments.length === 0) return
+    const fileAttachments = (Array.isArray(files) ? files : [])
+      .filter(isSendableFile)
+      .map((file) => ({
+        id: file.id,
+        name: file.name || path.basename(file.path),
+        path: path.resolve(file.path),
+        size: typeof file.size === 'number' && Number.isFinite(file.size) ? file.size : undefined
+      }))
+    if (!trimmed && attachments.length === 0 && fileAttachments.length === 0) return
     if (this.running) throw new Error('当前对话仍在执行中，请等待完成或先停止')
 
     // 首次发送时用第一句话作为对话标题
     if (this.meta.title === '新对话') {
-      this.updateMeta({ title: summarizeTitle(trimmed || '[图片]') })
+      this.updateMeta({
+        title: summarizeTitle(trimmed || (attachments.length > 0 ? '[图片]' : '[文件]'))
+      })
     }
 
     try {
@@ -188,6 +203,7 @@ export class SessionRuntime {
       role: 'user',
       blocks: trimmed ? [{ type: 'text', text: trimmed }] : [],
       images: attachments.length > 0 ? attachments.map((img) => ({ ...img })) : undefined,
+      files: fileAttachments.length > 0 ? fileAttachments.map((file) => ({ ...file })) : undefined,
       createdAt: Date.now()
     }
     this.turnStartIndex = this.messages.length
@@ -215,6 +231,10 @@ export class SessionRuntime {
       // 便于在代理/模型不支持图片块时仍能通过工具读取原图
       const localPath = saveImageToTempFile(img)
       if (localPath) content.push({ type: 'text', text: `[Image: source: ${localPath}]` })
+    }
+    for (const file of fileAttachments) {
+      // 文件不内嵌内容，只提供本地路径，由 Claude 通过工具按需读取（支持大文件与二进制文件）
+      content.push({ type: 'text', text: `[File: source: ${file.path}]` })
     }
 
     this.inputQueue.push({
@@ -984,6 +1004,18 @@ function isSendableImage(img: unknown): img is ImageAttachment {
     SUPPORTED_IMAGE_TYPES.has(candidate.mediaType) &&
     typeof candidate.dataUrl === 'string' &&
     candidate.dataUrl.startsWith(`data:${candidate.mediaType};base64,`)
+  )
+}
+
+function isSendableFile(file: unknown): file is FileAttachment {
+  if (!file || typeof file !== 'object') return false
+  const candidate = file as Partial<FileAttachment>
+  return (
+    typeof candidate.id === 'string' &&
+    typeof candidate.path === 'string' &&
+    candidate.path.trim().length > 0 &&
+    path.isAbsolute(candidate.path.trim()) &&
+    (candidate.name === undefined || typeof candidate.name === 'string')
   )
 }
 

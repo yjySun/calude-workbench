@@ -6,6 +6,7 @@ import {
   ChevronDown,
   ChevronRight,
   Copy,
+  FileText,
   Loader2,
   RotateCcw,
   Sparkles
@@ -36,6 +37,7 @@ const previewSrc = ref('')
 const isUser = computed(() => props.message.role === 'user')
 
 const userImages = computed(() => props.message.images ?? [])
+const userFiles = computed(() => props.message.files ?? [])
 
 const userText = computed(() => {
   return props.message.blocks
@@ -140,14 +142,16 @@ async function copyUserText(): Promise<void> {
 const resending = ref(false)
 
 const canResend = computed(
-  () => !activeRunning.value && (userText.value.trim().length > 0 || userImages.value.length > 0)
+  () =>
+    !activeRunning.value &&
+    (userText.value.trim().length > 0 || userImages.value.length > 0 || userFiles.value.length > 0)
 )
 
 async function resendMessage(): Promise<void> {
   if (!canResend.value || resending.value) return
   resending.value = true
   try {
-    const ok = await sendMessage(userText.value, userImages.value)
+    const ok = await sendMessage(userText.value, userImages.value, userFiles.value)
     if (ok) emit('resent')
   } finally {
     resending.value = false
@@ -170,7 +174,7 @@ async function resendMessage(): Promise<void> {
             <Copy v-else :size="13" />
           </button>
           <button
-            v-if="userText.trim().length > 0 || userImages.length > 0"
+            v-if="userText.trim().length > 0 || userImages.length > 0 || userFiles.length > 0"
             class="user-action-btn"
             :class="{ disabled: !canResend }"
             :title="activeRunning ? '当前对话执行中，完成后可重新发送' : '重新发送'"
@@ -180,7 +184,10 @@ async function resendMessage(): Promise<void> {
             <RotateCcw v-else :size="13" />
           </button>
         </div>
-        <div class="user-bubble" :class="{ 'with-images': userImages.length > 0 }">
+        <div
+          class="user-bubble"
+          :class="{ 'with-attachments': userImages.length > 0 || userFiles.length > 0 }"
+        >
           <div v-if="userImages.length > 0" class="user-images">
             <button
               v-for="img in userImages"
@@ -191,6 +198,19 @@ async function resendMessage(): Promise<void> {
               @click="previewSrc = img.dataUrl"
             >
               <img :src="img.dataUrl" :alt="img.name || '图片'" />
+            </button>
+          </div>
+          <div v-if="userFiles.length > 0" class="user-files">
+            <button
+              v-for="file in userFiles"
+              :key="file.id"
+              type="button"
+              class="user-file-chip"
+              :title="`点击预览 ${file.path}`"
+              @click="openMention(file.path)"
+            >
+              <FileText :size="13" />
+              <span class="user-file-name">{{ file.name }}</span>
             </button>
           </div>
           <div v-if="userText.trim().length > 0" class="user-text">
@@ -347,7 +367,7 @@ async function resendMessage(): Promise<void> {
   user-select: text;
 }
 
-.user-bubble.with-images {
+.user-bubble.with-attachments {
   padding: 8px;
   display: flex;
   flex-direction: column;
@@ -358,6 +378,45 @@ async function resendMessage(): Promise<void> {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
+}
+
+.user-files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.user-file-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 260px;
+  padding: 4px 9px;
+  border-radius: 8px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: border-color 0.12s, color 0.12s;
+}
+
+.user-file-chip:hover {
+  border-color: var(--accent-border);
+  color: var(--text);
+}
+
+.user-file-chip svg {
+  flex-shrink: 0;
+  color: var(--text-muted);
+}
+
+.user-file-name {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  line-height: 1.4;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .user-image-btn {
@@ -406,7 +465,7 @@ async function resendMessage(): Promise<void> {
   background: var(--accent-border);
 }
 
-.user-bubble.with-images .user-text {
+.user-bubble.with-attachments .user-text {
   padding: 3px 6px 4px;
 }
 

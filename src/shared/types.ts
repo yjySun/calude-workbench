@@ -73,12 +73,23 @@ export interface ImageAttachment {
   name?: string
 }
 
+/** 用户消息中粘贴的本地文件附件（以本地路径引用，由 Claude 按需读取） */
+export interface FileAttachment {
+  id: string
+  name: string
+  /** 本地绝对路径（剪贴板无路径时已先保存到应用数据目录） */
+  path: string
+  size?: number
+}
+
 export interface ChatMessage {
   id: string
   role: 'user' | 'assistant'
   blocks: Block[]
   /** 用户消息附带的图片 */
   images?: ImageAttachment[]
+  /** 用户消息附带的本地文件 */
+  files?: FileAttachment[]
   createdAt: number
   model?: string
   durationMs?: number

@@ -32,7 +32,12 @@ export interface ElectronApi {
   deleteSession(id: string): Promise<void>
   setSessionArchived(id: string, archived: boolean): Promise<void>
   getSession(id: string): Promise<SessionDetail>
-  send(sessionId: string, text: string, images?: import('./types').ImageAttachment[]): Promise<void>
+  send(
+    sessionId: string,
+    text: string,
+    images?: import('./types').ImageAttachment[],
+    files?: import('./types').FileAttachment[]
+  ): Promise<void>
   stop(sessionId: string): Promise<void>
   setModel(sessionId: string, model: string): Promise<void>
   setPermissionMode(sessionId: string, mode: import('./types').PermissionMode): Promise<void>
@@ -43,6 +48,13 @@ export interface ElectronApi {
   revealPath(target: string): Promise<void>
   openPath(target: string): Promise<void>
   copyText(text: string): Promise<void>
+  /** 获取剪贴板 / 拖拽得到的本地文件路径，纯数据文件（无本地路径）返回空字符串 */
+  getPathForFile(file: File): string
+  /** 保存剪贴板里没有本地路径的文件内容，返回应用数据目录中的文件路径 */
+  importPastedFile(
+    name: string,
+    data: Uint8Array
+  ): Promise<{ name: string; path: string; size: number }>
   getGitStatus(workspaceId: string): Promise<import('./types').GitStatus>
   checkoutBranch(workspaceId: string, branch: string): Promise<void>
   commitChanges(workspaceId: string, push: boolean): Promise<import('./types').GitCommitResult>

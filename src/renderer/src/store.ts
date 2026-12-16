@@ -1,6 +1,7 @@
 import { computed, reactive } from 'vue'
 import type {
   ChatMessage,
+  FileAttachment,
   FilePreview,
   GitStatus,
   ImageAttachment,
@@ -563,12 +564,13 @@ export async function removeWorkspace(workspaceId: string): Promise<void> {
 
 export async function sendMessage(
   text: string,
-  images: ImageAttachment[] = []
+  images: ImageAttachment[] = [],
+  files: FileAttachment[] = []
 ): Promise<boolean> {
   const id = state.activeSessionId
   if (!id) return false
   const trimmed = text.trim()
-  if (!trimmed && images.length === 0) return false
+  if (!trimmed && images.length === 0 && files.length === 0) return false
   // Vue 响应式代理无法通过 IPC 结构化克隆，发送前转成普通对象
   const plainImages = images.map((img) => ({
     id: img.id,
@@ -576,9 +578,15 @@ export async function sendMessage(
     dataUrl: img.dataUrl,
     name: img.name
   }))
+  const plainFiles = files.map((file) => ({
+    id: file.id,
+    name: file.name,
+    path: file.path,
+    size: file.size
+  }))
   if (state.sessions[id]) state.sessions[id].error = undefined
   try {
-    await window.api.send(id, trimmed, plainImages)
+    await window.api.send(id, trimmed, plainImages, plainFiles)
     return true
   } catch (err) {
     const message = cleanErrorMessage(err)

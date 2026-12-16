@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer } from 'electron'
+import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import type { ElectronApi } from '@shared/api'
 import type { PermissionDecision, PermissionMode, QuestionAnswer } from '@shared/types'
 
@@ -23,8 +23,12 @@ const api: ElectronApi = {
   setSessionArchived: (id: string, archived: boolean) =>
     ipcRenderer.invoke('session:setArchived', { sessionId: id, archived }),
   getSession: (id: string) => ipcRenderer.invoke('session:get', id),
-  send: (sessionId: string, text: string, images?: import('@shared/types').ImageAttachment[]) =>
-    ipcRenderer.invoke('chat:send', { sessionId, text, images }),
+  send: (
+    sessionId: string,
+    text: string,
+    images?: import('@shared/types').ImageAttachment[],
+    files?: import('@shared/types').FileAttachment[]
+  ) => ipcRenderer.invoke('chat:send', { sessionId, text, images, files }),
   stop: (sessionId: string) => ipcRenderer.invoke('chat:stop', sessionId),
   setModel: (sessionId: string, model: string) =>
     ipcRenderer.invoke('session:setModel', { sessionId, model }),
@@ -40,6 +44,15 @@ const api: ElectronApi = {
   revealPath: (target: string) => ipcRenderer.invoke('shell:revealPath', { path: target }),
   openPath: (target: string) => ipcRenderer.invoke('shell:openPath', { path: target }),
   copyText: (text: string) => ipcRenderer.invoke('clipboard:write', { text }),
+  getPathForFile: (file: File) => {
+    try {
+      return webUtils.getPathForFile(file) || ''
+    } catch {
+      return ''
+    }
+  },
+  importPastedFile: (name: string, data: Uint8Array) =>
+    ipcRenderer.invoke('files:importPasted', { name, data }),
   getGitStatus: (workspaceId: string) => ipcRenderer.invoke('git:status', workspaceId),
   checkoutBranch: (workspaceId: string, branch: string) =>
     ipcRenderer.invoke('git:checkout', { workspaceId, branch }),

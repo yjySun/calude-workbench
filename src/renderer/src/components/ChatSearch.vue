@@ -55,6 +55,11 @@ function searchTextOf(msg: ChatMessage): string {
       if (img.name) parts.push(img.name)
     }
   }
+  if (msg.files && msg.files.length > 0) {
+    for (const file of msg.files) {
+      if (file.name) parts.push(file.name)
+    }
+  }
   const text = parts.join('\n').trim()
   textCache.set(msg, text)
   return text
