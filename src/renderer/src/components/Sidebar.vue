@@ -10,8 +10,10 @@ import {
   Folder,
   FolderOpen,
   Loader2,
+  MessageCircleQuestionMark,
   Plus,
   Search,
+  ShieldAlert,
   Trash2,
   X
 } from 'lucide-vue-next'
@@ -30,6 +32,7 @@ import {
   reorderWorkspaces,
   selectSession,
   sessionsOfWorkspace,
+  sessionPendingInput,
   setNotifyEnabled,
   setSessionArchived,
   setSessionsArchived,
@@ -690,9 +693,9 @@ function onSessionDrop(e: DragEvent, session: SessionState): void {
       <button
         class="notify-btn"
         :class="{ on: state.notifyEnabled }"
-        :title="state.notifyEnabled ? '任务完成桌面通知：已开启（点击关闭）' : '任务完成桌面通知：已关闭（点击开启）'"
+        :title="state.notifyEnabled ? '桌面通知：已开启（任务完成或等待你处理时提醒，点击关闭）' : '桌面通知：已关闭（点击开启）'"
         :aria-pressed="state.notifyEnabled"
-        aria-label="切换任务完成桌面通知"
+        aria-label="切换桌面通知"
         @click="setNotifyEnabled(!state.notifyEnabled)"
       >
         <Bell v-if="state.notifyEnabled" :size="13" />
@@ -906,7 +909,23 @@ function onSessionDrop(e: DragEvent, session: SessionState): void {
             @dragend="resetDrag"
           >
             <span class="session-title">{{ session.title }}</span>
-            <span v-if="session.running" class="running-spinner-wrap" title="正在执行" @click.stop>
+            <span
+              v-if="sessionPendingInput(session.id) === 'question'"
+              class="pending-input"
+              title="等待你的回答"
+              @click.stop
+            >
+              <MessageCircleQuestionMark :size="13" :stroke-width="2.2" />
+            </span>
+            <span
+              v-else-if="sessionPendingInput(session.id) === 'permission'"
+              class="pending-input"
+              title="等待你的确认"
+              @click.stop
+            >
+              <ShieldAlert :size="13" :stroke-width="2.2" />
+            </span>
+            <span v-else-if="session.running" class="running-spinner-wrap" title="正在执行" @click.stop>
               <Loader2 :size="13" :stroke-width="2.4" class="running-spinner" />
             </span>
             <span v-else-if="state.unread[session.id]" class="unread-dot" title="有新回复"></span>
@@ -1640,6 +1659,27 @@ function onSessionDrop(e: DragEvent, session: SessionState): void {
   background: var(--accent);
   flex-shrink: 0;
   margin: 0 2px;
+}
+
+.pending-input {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+  color: #d97706;
+  animation: pending-input-pulse 1.6s ease-in-out infinite;
+}
+
+@keyframes pending-input-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.45;
+  }
 }
 
 .session-title {

@@ -109,7 +109,7 @@ export function setNotifyEnabled(enabled: boolean): void {
   } catch {
     // 忽略持久化失败
   }
-  showToast(enabled ? '任务完成桌面通知已开启' : '任务完成桌面通知已关闭')
+  showToast(enabled ? '桌面通知已开启：任务完成或等待你处理时提醒' : '桌面通知已关闭')
 }
 
 function loadNotifyPreference(): void {
@@ -139,6 +139,40 @@ function notificationPreview(sessionId: string): string {
     if (text) return text.length > 120 ? `${text.slice(0, 120)}…` : text
   }
   return ''
+}
+
+/** 用户当前是否正在查看该会话（会话处于激活状态且应用窗口处于聚焦状态） */
+function isViewingSession(sessionId: string): boolean {
+  return state.activeSessionId === sessionId && document.hasFocus()
+}
+
+function notificationExcerpt(text: string, max = 120): string {
+  const clean = text.replace(/\s+/g, ' ').trim()
+  return clean.length > max ? `${clean.slice(0, max)}…` : clean
+}
+
+/** 任务因等待用户回答/确认而停住时，若用户不在该对话页面则发桌面通知 */
+function notifyInputNeeded(
+  sessionId: string,
+  kind: 'question' | 'permission',
+  detail: string
+): void {
+  if (!state.notifyEnabled) return
+  const title = sessionTitle(sessionId)
+  const heading = kind === 'question' ? `等待回答 · ${title}` : `等待确认 · ${title}`
+  const body = notificationExcerpt(detail) || '点击查看并处理'
+  void window.api.notify({ sessionId, title: heading, body }).catch(() => {})
+}
+
+function notifyQuestionNeeded(request: QuestionRequest): void {
+  const first = request.questions[0]?.question ?? ''
+  const extra = request.questions.length > 1 ? `（共 ${request.questions.length} 个问题）` : ''
+  notifyInputNeeded(request.sessionId, 'question', first ? `${first}${extra}` : '')
+}
+
+function notifyPermissionNeeded(request: PermissionRequest): void {
+  const detail = request.title?.trim() || `Claude 请求使用工具「${request.toolName}」`
+  notifyInputNeeded(request.sessionId, 'permission', detail)
 }
 
 function notifyTurnFinished(sessionId: string): void {
@@ -270,8 +304,7 @@ function registerEvents(): void {
     if (patch.state.running) {
       delete state.unread[patch.sessionId]
     } else if (wasRunning) {
-      const viewingNow = state.activeSessionId === patch.sessionId && document.hasFocus()
-      if (viewingNow) {
+      if (isViewingSession(patch.sessionId)) {
         delete state.unread[patch.sessionId]
       } else {
         state.unread[patch.sessionId] = true
@@ -282,7 +315,7 @@ function registerEvents(): void {
 
   window.api.onSessionMessages((update) => {
     upsertMessages(update.sessionId, update.messages)
-    if (state.activeSessionId === update.sessionId && document.hasFocus()) {
+    if (isViewingSession(update.sessionId)) {
       delete state.unread[update.sessionId]
     }
   })
@@ -311,8 +344,11 @@ function registerEvents(): void {
   })
 
   window.api.onPermissionRequest((request) => {
-    if (!state.permissions.some((p) => p.requestId === request.requestId)) {
-      state.permissions.push(request)
+    if (state.permissions.some((p) => p.requestId === request.requestId)) return
+    const awaitingInSession = state.permissions.some((p) => p.sessionId === request.sessionId)
+    state.permissions.push(request)
+    if (!awaitingInSession && !isViewingSession(request.sessionId)) {
+      notifyPermissionNeeded(request)
     }
   })
 
@@ -321,8 +357,11 @@ function registerEvents(): void {
   })
 
   window.api.onQuestionRequest((request) => {
-    if (!state.questions.some((q) => q.requestId === request.requestId)) {
-      state.questions.push(request)
+    if (state.questions.some((q) => q.requestId === request.requestId)) return
+    const awaitingInSession = state.questions.some((q) => q.sessionId === request.sessionId)
+    state.questions.push(request)
+    if (!awaitingInSession && !isViewingSession(request.sessionId)) {
+      notifyQuestionNeeded(request)
     }
   })
 
@@ -784,4 +823,11 @@ export const activeRunning = computed<boolean>(() => activeSession.value?.runnin
 
 export function sessionTitle(sessionId: string): string {
   return state.sessions[sessionId]?.title ?? '对话'
+}
+
+/** 该会话是否正在等待用户回答问卷或确认权限 */
+export function sessionPendingInput(sessionId: string): 'question' | 'permission' | null {
+  if (state.questions.some((q) => q.sessionId === sessionId)) return 'question'
+  if (state.permissions.some((p) => p.sessionId === sessionId)) return 'permission'
+  return null
 }
