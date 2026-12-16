@@ -406,7 +406,13 @@ button:disabled {
   user-select: none;
 }
 
-.md .md-code-copy {
+.md .md-code-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.md .md-code-action {
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -421,13 +427,30 @@ button:disabled {
   transition: background 0.15s ease, color 0.15s ease;
 }
 
-.md .md-code-copy:hover {
+.md .md-code-action:hover {
   background: var(--bg-subtle);
   color: var(--text);
 }
 
 .md .md-code-copy.copied {
   color: var(--accent-strong);
+}
+
+.md .md-code-block.previewing > pre {
+  display: none;
+}
+
+.md .md-code-preview {
+  padding: 12px 14px;
+  background: var(--bg-content);
+}
+
+.md .md-code-preview > :first-child {
+  margin-top: 0;
+}
+
+.md .md-code-preview > :last-child {
+  margin-bottom: 0;
 }
 
 .md blockquote {
