@@ -264,3 +264,9 @@ export interface SpeechStartResult {
   token?: string
   error?: string
 }
+
+/** Windows 渲染进程推送到主进程的录音数据（16kHz 单声道 16-bit PCM） */
+export interface SpeechAudioPayload {
+  token: string
+  pcm: Uint8Array
+}

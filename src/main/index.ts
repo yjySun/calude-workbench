@@ -1,4 +1,15 @@
-import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeTheme, Notification, shell } from 'electron'
+import {
+  app,
+  BrowserWindow,
+  clipboard,
+  dialog,
+  ipcMain,
+  Menu,
+  nativeTheme,
+  Notification,
+  shell,
+  type BrowserWindowConstructorOptions
+} from 'electron'
 import { execFile, execFileSync } from 'node:child_process'
 import { promisify } from 'node:util'
 import { randomUUID } from 'node:crypto'
@@ -7,6 +18,8 @@ import os from 'node:os'
 import path from 'node:path'
 import { query } from '@anthropic-ai/claude-agent-sdk'
 import { buildClaudeEnv, SessionRuntime } from './claude'
+import { claudeSpawnOptions } from './claudeSpawn'
+import { disposeSpeech, registerSpeechIpc } from './speech'
 import { Store } from './store'
 import type {
   FilePreview,
@@ -24,8 +37,6 @@ import type {
   SessionPatch,
   SessionState,
   SlashCommandInfo,
-  SpeechEvent,
-  SpeechStartResult,
   ThemeSource,
   Workspace
 } from '@shared/types'
@@ -44,6 +55,7 @@ function send(channel: string, payload: unknown): void {
 }
 
 function findClaudePath(): string | null {
+  if (process.platform === 'win32') return findClaudePathWindows()
   const candidates: string[] = []
   if (process.env.CLAUDE_CLI_PATH) candidates.push(process.env.CLAUDE_CLI_PATH)
   const home = os.homedir()
@@ -77,6 +89,57 @@ function findClaudePath(): string | null {
     if (found) {
       fs.accessSync(found, fs.constants.X_OK)
       return found
+    }
+  } catch {
+    // 忽略查找失败
+  }
+  return null
+}
+
+function isExecutableFile(candidate: string): boolean {
+  try {
+    if (!fs.statSync(candidate).isFile()) return false
+    if (process.platform === 'win32') return true
+    fs.accessSync(candidate, fs.constants.X_OK)
+    return true
+  } catch {
+    return false
+  }
+}
+
+function findClaudePathWindows(): string | null {
+  const candidates: string[] = []
+  if (process.env.CLAUDE_CLI_PATH) candidates.push(process.env.CLAUDE_CLI_PATH)
+  const home = os.homedir()
+  const appData = process.env.APPDATA || path.join(home, 'AppData', 'Roaming')
+  const localAppData = process.env.LOCALAPPDATA || path.join(home, 'AppData', 'Local')
+  candidates.push(
+    path.join(home, '.local', 'bin', 'claude.exe'),
+    path.join(home, '.claude', 'local', 'claude.exe'),
+    path.join(localAppData, 'Programs', 'claude', 'claude.exe'),
+    path.join(appData, 'npm', 'claude.cmd')
+  )
+  // PATH 扫描：优先 .exe，其次 .cmd / .bat
+  const pathDirs = (process.env.PATH || process.env.Path || '')
+    .split(path.delimiter)
+    .map((dir) => dir.trim().replace(/^"|"$/g, ''))
+    .filter(Boolean)
+  for (const name of ['claude.exe', 'claude.cmd', 'claude.bat']) {
+    for (const dir of pathDirs) candidates.push(path.join(dir, name))
+  }
+  for (const candidate of candidates) {
+    if (isExecutableFile(candidate)) return candidate
+  }
+  try {
+    const output = execFileSync('where.exe', ['claude'], {
+      encoding: 'utf8',
+      timeout: 5000,
+      stdio: ['ignore', 'pipe', 'ignore'],
+      windowsHide: true
+    })
+    for (const line of output.split(/\r?\n/)) {
+      const found = line.trim()
+      if (found && /\.(exe|cmd|bat|com)$/i.test(found) && isExecutableFile(found)) return found
     }
   } catch {
     // 忽略查找失败
@@ -349,7 +412,10 @@ async function readWorkspaceFile(workspacePath: string, requestedPath: string): 
   const root = fs.realpathSync(workspacePath)
   const trimmed = requestedPath.trim()
   // 支持绝对路径与 ~ 路径（Claude 可能读取当前工作区之外的文件）
-  const expanded = trimmed.startsWith('~/') ? path.join(os.homedir(), trimmed.slice(2)) : trimmed
+  const expanded =
+    trimmed.startsWith('~/') || trimmed.startsWith('~\\')
+      ? path.join(os.homedir(), trimmed.slice(2))
+      : trimmed
   const resolved = path.resolve(root, expanded)
 
   let real: string
@@ -614,6 +680,7 @@ async function generateCommitMessage(
         systemPrompt: '你是一个只返回单行 git 提交信息的助手。不要调用任何工具。',
         abortController,
         env: buildClaudeEnv(),
+        ...claudeSpawnOptions(claudePath),
         stderr: () => {}
       }
     })
@@ -805,6 +872,7 @@ async function fetchWorkspaceCommands(workspacePath: string): Promise<SlashComma
         settingSources: ['user', 'project', 'local'],
         abortController,
         env: buildClaudeEnv(),
+        ...claudeSpawnOptions(claudePath),
         stderr: () => {}
       }
     })
@@ -862,6 +930,7 @@ async function fetchModels(): Promise<ModelOption[]> {
         settingSources: ['user', 'project', 'local'],
         abortController,
         env: buildClaudeEnv(),
+        ...claudeSpawnOptions(claudePath),
         stderr: () => {}
       }
     })
@@ -1223,7 +1292,15 @@ function registerIpc(): void {
     const next: ThemeSource = source === 'light' || source === 'dark' ? source : 'system'
     nativeTheme.themeSource = next
     const dark = next === 'dark' || (next === 'system' && nativeTheme.shouldUseDarkColors)
-    mainWindow?.setBackgroundColor(dark ? '#1a1918' : '#f8f4ed')
+    const background = dark ? '#1a1918' : '#f8f4ed'
+    mainWindow?.setBackgroundColor(background)
+    if (process.platform === 'win32' && mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.setTitleBarOverlay({
+        color: background,
+        symbolColor: dark ? '#e8e4dc' : '#4a463f',
+        height: WINDOWS_TITLEBAR_HEIGHT
+      })
+    }
   })
 
   ipcMain.handle('skills:list', ({ }, workspaceId: string): Promise<SlashCommandInfo[]> => {
@@ -1244,230 +1321,41 @@ function registerIpc(): void {
     return readWorkspaceFile(getWorkspacePath(payload.workspaceId), payload.path)
   })
 
-  ipcMain.handle('speech:start', (): SpeechStartResult => startSpeechSession())
-  ipcMain.handle('speech:stop', (): void => {
-    if (!activeSpeech) return
-    activeSpeech.stopRequested = true
-    if (activeSpeech.pid) stopSpeechProcess(activeSpeech)
-  })
+  registerSpeechIpc((event) => send('speech:event', event))
 }
 
-interface ActiveSpeechSession {
-  token: string
-  dir: string
-  eventsPath: string
-  pid?: number
-  stopRequested: boolean
-  terminalReceived: boolean
-  killTimer: NodeJS.Timeout | null
-  firstEventTimer: NodeJS.Timeout | null
-  readStream: fs.ReadStream | null
-  buffer: string
-}
-
-let activeSpeech: ActiveSpeechSession | null = null
-
-function speechHelperBundlePath(): string {
-  if (app.isPackaged) return path.join(process.resourcesPath, 'bin', 'SpeechHelper.app')
-  return path.join(import.meta.dirname, '../../resources/bin/SpeechHelper.app')
-}
-
-function cleanupSpeechDir(dir: string): void {
-  try {
-    fs.rmSync(dir, { recursive: true, force: true })
-  } catch {
-    // 忽略清理失败
-  }
-}
-
-function finishSpeechSession(session: ActiveSpeechSession): void {
-  if (session.killTimer) {
-    clearTimeout(session.killTimer)
-    session.killTimer = null
-  }
-  if (session.firstEventTimer) {
-    clearTimeout(session.firstEventTimer)
-    session.firstEventTimer = null
-  }
-  if (activeSpeech === session) activeSpeech = null
-}
-
-function stopSpeechProcess(session: ActiveSpeechSession): void {
-  if (!session.pid) return
-  try {
-    process.kill(session.pid, 'SIGTERM')
-  } catch {
-    return
-  }
-  if (!session.killTimer) {
-    session.killTimer = setTimeout(() => {
-      if (session.pid) {
-        try {
-          process.kill(session.pid, 'SIGKILL')
-        } catch {
-          // 进程已退出
-        }
-      }
-    }, 10_000)
-  }
-}
-
-function startSpeechSession(): SpeechStartResult {
-  if (activeSpeech) return { ok: false, error: '已有语音输入正在进行' }
-  const bundle = speechHelperBundlePath()
-  if (!fs.existsSync(bundle)) {
-    return { ok: false, error: '未找到语音识别组件，请先运行 pnpm build:speech 构建' }
-  }
-  let dir: string
-  try {
-    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'claude-workbench-speech-'))
-  } catch {
-    return { ok: false, error: '无法创建语音临时目录' }
-  }
-  const eventsPath = path.join(dir, 'events.pipe')
-  try {
-    execFileSync('/usr/bin/mkfifo', [eventsPath])
-  } catch {
-    cleanupSpeechDir(dir)
-    return { ok: false, error: '无法创建语音事件通道' }
-  }
-
-  const session: ActiveSpeechSession = {
-    token: randomUUID(),
-    dir,
-    eventsPath,
-    stopRequested: false,
-    terminalReceived: false,
-    killTimer: null,
-    firstEventTimer: null,
-    readStream: null,
-    buffer: ''
-  }
-  activeSpeech = session
-
-  const stream = fs.createReadStream(eventsPath)
-  session.readStream = stream
-  stream.on('data', (chunk) => {
-    session.buffer += typeof chunk === 'string' ? chunk : chunk.toString('utf8')
-    let idx: number
-    while ((idx = session.buffer.indexOf('\n')) >= 0) {
-      const line = session.buffer.slice(0, idx).trim()
-      session.buffer = session.buffer.slice(idx + 1)
-      if (line) handleSpeechLine(session, line)
-    }
-  })
-  stream.on('error', () => {
-    // 关闭/中断时忽略读取错误，由 close 统一收尾
-  })
-  stream.on('close', () => handleSpeechStreamClose(session))
-
-  // 兜底：组件启动后 12 秒内没有任何事件则判定失败
-  session.firstEventTimer = setTimeout(() => {
-    if (activeSpeech === session && !session.terminalReceived) {
-      session.terminalReceived = true
-      send('speech:event', {
-        type: 'error',
-        token: session.token,
-        error: '语音识别组件启动失败'
-      } satisfies SpeechEvent)
-      finishSpeechSession(session)
-      cleanupSpeechDir(session.dir)
-    }
-  }, 12_000)
-
-  execFile(
-    '/usr/bin/open',
-    ['-n', '-a', bundle, '--args', `--locale=${app.getLocale()}`, `--events=${eventsPath}`],
-    () => {
-      // 启动失败会通过事件管道或超时兜底反馈
-    }
-  )
-
-  return { ok: true, token: session.token }
-}
-
-function handleSpeechLine(session: ActiveSpeechSession, line: string): void {
-  let raw: { type?: string; pid?: number; text?: string; error?: string }
-  try {
-    raw = JSON.parse(line) as { type?: string; pid?: number; text?: string; error?: string }
-  } catch {
-    return
-  }
-  if (!raw || typeof raw.type !== 'string') return
-  if (session.firstEventTimer) {
-    clearTimeout(session.firstEventTimer)
-    session.firstEventTimer = null
-  }
-  const token = session.token
-
-  if (raw.type === 'starting') {
-    if (typeof raw.pid === 'number') {
-      session.pid = raw.pid
-      if (session.stopRequested) stopSpeechProcess(session)
-    }
-    return
-  }
-  if (raw.type === 'ready') {
-    if (typeof raw.pid === 'number') session.pid = raw.pid
-    send('speech:event', { type: 'ready', token } satisfies SpeechEvent)
-    return
-  }
-  if (raw.type === 'partial') {
-    send('speech:event', { type: 'partial', token, text: raw.text ?? '' } satisfies SpeechEvent)
-    return
-  }
-  if (raw.type === 'final') {
-    session.terminalReceived = true
-    send('speech:event', { type: 'final', token, text: raw.text ?? '' } satisfies SpeechEvent)
-    finishSpeechSession(session)
-    return
-  }
-  if (raw.type === 'error') {
-    session.terminalReceived = true
-    send('speech:event', {
-      type: 'error',
-      token,
-      error: raw.error || '语音识别失败'
-    } satisfies SpeechEvent)
-    finishSpeechSession(session)
-  }
-}
-
-function handleSpeechStreamClose(session: ActiveSpeechSession): void {
-  session.readStream = null
-  if (!session.terminalReceived) {
-    session.terminalReceived = true
-    if (!session.stopRequested) {
-      send('speech:event', {
-        type: 'error',
-        token: session.token,
-        error: '语音识别组件意外退出'
-      } satisfies SpeechEvent)
-    }
-  }
-  send('speech:event', { type: 'closed', token: session.token } satisfies SpeechEvent)
-  finishSpeechSession(session)
-  cleanupSpeechDir(session.dir)
-}
+const WINDOWS_TITLEBAR_HEIGHT = 38
 
 function createWindow(): void {
-  mainWindow = new BrowserWindow({
+  const dark = nativeTheme.shouldUseDarkColors
+  const background = dark ? '#1a1918' : '#f8f4ed'
+  const windowOptions: BrowserWindowConstructorOptions = {
     width: 1320,
     height: 860,
     minWidth: 960,
     minHeight: 620,
     title: 'Claude Workbench',
     show: false,
-    backgroundColor: nativeTheme.shouldUseDarkColors ? '#1a1918' : '#f8f4ed',
-    titleBarStyle: 'hiddenInset',
-    trafficLightPosition: { x: 16, y: 18 },
+    backgroundColor: background,
     webPreferences: {
       preload: path.join(import.meta.dirname, '../preload/index.cjs'),
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true
     }
-  })
+  }
+  if (process.platform === 'darwin') {
+    windowOptions.titleBarStyle = 'hiddenInset'
+    windowOptions.trafficLightPosition = { x: 16, y: 18 }
+  } else if (process.platform === 'win32') {
+    windowOptions.titleBarStyle = 'hidden'
+    windowOptions.titleBarOverlay = {
+      color: background,
+      symbolColor: dark ? '#e8e4dc' : '#4a463f',
+      height: WINDOWS_TITLEBAR_HEIGHT
+    }
+  }
+  mainWindow = new BrowserWindow(windowOptions)
 
   mainWindow.once('ready-to-show', () => {
     mainWindow?.show()
@@ -1499,6 +1387,12 @@ function createWindow(): void {
 
 app.whenReady().then(() => {
   app.setName('Claude Workbench')
+  if (process.platform === 'win32') {
+    // 与 electron-builder appId 保持一致，Windows toast 通知与任务栏归属依赖它
+    app.setAppUserModelId('com.claudeworkbench.app')
+    // Windows 隐藏系统默认菜单栏（与自定义标题栏冲突；macOS 保持原系统菜单）
+    Menu.setApplicationMenu(null)
+  }
   store = new Store(app.getPath('userData'))
   claudePath = findClaudePath()
   registerIpc()
@@ -1515,15 +1409,5 @@ app.on('window-all-closed', () => {
 
 app.on('before-quit', () => {
   for (const id of [...runtimes.keys()]) closeRuntime(id)
-  if (activeSpeech) {
-    activeSpeech.stopRequested = true
-    if (activeSpeech.pid) {
-      try {
-        process.kill(activeSpeech.pid, 'SIGTERM')
-      } catch {
-        // 进程已退出
-      }
-    }
-    cleanupSpeechDir(activeSpeech.dir)
-  }
+  disposeSpeech()
 })

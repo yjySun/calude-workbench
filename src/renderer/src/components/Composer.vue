@@ -510,6 +510,151 @@ let voiceStopRequested = false
 let voiceHasText = false
 let unsubscribeSpeech: (() => void) | null = null
 
+// ---- Windows 录音采集（仅 win32 使用；macOS 走系统语音组件，不经过这里） ----
+const WIN_SAMPLE_RATE = 16_000
+/** 每累计约 150ms 音频推送一次 IPC */
+const WIN_BATCH_SAMPLES = 2_400
+
+interface WinVoiceCapture {
+  token: string
+  stream: MediaStream
+  ctx: AudioContext
+  source: MediaStreamAudioSourceNode
+  processor: ScriptProcessorNode
+  sink: GainNode
+  pending: Int16Array[]
+  pendingSamples: number
+  closed: boolean
+}
+
+let winCapture: WinVoiceCapture | null = null
+
+function floatToPcm16(value: number): number {
+  const clamped = Math.max(-1, Math.min(1, value))
+  return clamped < 0 ? Math.round(clamped * 32768) : Math.round(clamped * 32767)
+}
+
+function resampleToPcm16(input: Float32Array, inputRate: number): Int16Array {
+  if (inputRate === WIN_SAMPLE_RATE) {
+    const out = new Int16Array(input.length)
+    for (let i = 0; i < input.length; i++) out[i] = floatToPcm16(input[i])
+    return out
+  }
+  const ratio = inputRate / WIN_SAMPLE_RATE
+  const outLength = Math.floor(input.length / ratio)
+  const out = new Int16Array(outLength)
+  for (let i = 0; i < outLength; i++) {
+    const pos = i * ratio
+    const idx = Math.floor(pos)
+    const frac = pos - idx
+    const a = input[idx] ?? 0
+    const b = input[idx + 1] ?? a
+    out[i] = floatToPcm16(a + (b - a) * frac)
+  }
+  return out
+}
+
+function flushWinCapture(capture: WinVoiceCapture): void {
+  if (capture.pendingSamples === 0) return
+  const merged = new Int16Array(capture.pendingSamples)
+  let offset = 0
+  for (const part of capture.pending) {
+    merged.set(part, offset)
+    offset += part.length
+  }
+  capture.pending = []
+  capture.pendingSamples = 0
+  window.api.sendSpeechAudio(capture.token, new Uint8Array(merged.buffer))
+}
+
+function stopWinCapture(sendEnd: boolean): void {
+  const capture = winCapture
+  if (!capture) return
+  winCapture = null
+  capture.closed = true
+  capture.processor.onaudioprocess = null
+  if (sendEnd) flushWinCapture(capture)
+  try {
+    capture.source.disconnect()
+  } catch {
+    // 忽略断开失败
+  }
+  try {
+    capture.processor.disconnect()
+  } catch {
+    // 忽略断开失败
+  }
+  try {
+    capture.sink.disconnect()
+  } catch {
+    // 忽略断开失败
+  }
+  for (const track of capture.stream.getTracks()) {
+    try {
+      track.stop()
+    } catch {
+      // 忽略停止失败
+    }
+  }
+  void capture.ctx.close().catch(() => {})
+  if (sendEnd) window.api.endSpeechAudio(capture.token)
+}
+
+async function startWinCapture(token: string): Promise<void> {
+  if (window.api.platform !== 'win32') return
+  stopWinCapture(false)
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: {
+        channelCount: 1,
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true
+      }
+    })
+    if (voiceCancelled || speechState.value === 'idle' || voiceToken !== token) {
+      for (const track of stream.getTracks()) track.stop()
+      return
+    }
+    const ctx = new AudioContext()
+    const source = ctx.createMediaStreamSource(stream)
+    const processor = ctx.createScriptProcessor(4096, 1, 1)
+    const sink = ctx.createGain()
+    sink.gain.value = 0
+    const capture: WinVoiceCapture = {
+      token,
+      stream,
+      ctx,
+      source,
+      processor,
+      sink,
+      pending: [],
+      pendingSamples: 0,
+      closed: false
+    }
+    winCapture = capture
+    processor.onaudioprocess = (event) => {
+      if (capture.closed) return
+      const input = event.inputBuffer.getChannelData(0)
+      const pcm = resampleToPcm16(input, ctx.sampleRate)
+      if (pcm.length === 0) return
+      capture.pending.push(pcm)
+      capture.pendingSamples += pcm.length
+      if (capture.pendingSamples >= WIN_BATCH_SAMPLES) flushWinCapture(capture)
+    }
+    source.connect(processor)
+    processor.connect(sink)
+    sink.connect(ctx.destination)
+    if (ctx.state === 'suspended') await ctx.resume()
+  } catch {
+    if (voiceCancelled) return
+    voiceCancelled = true
+    speechState.value = 'idle'
+    showToast('无法访问麦克风，请检查 Windows 麦克风权限设置')
+    void window.api.stopSpeech()
+  }
+}
+
 function applyVoiceText(transcript: string): void {
   if (speechState.value === 'idle' || sessionId.value !== voiceSessionId) return
   voiceHasText = transcript.length > 0
@@ -563,13 +708,16 @@ function handleSpeechEvent(event: SpeechEvent): void {
       if (!voiceCancelled) applyVoiceText(event.text)
       break
     case 'final':
+      stopWinCapture(false)
       finishVoice(event.text)
       break
     case 'error':
+      stopWinCapture(false)
       if (speechState.value !== 'idle') speechState.value = 'idle'
       if (!voiceCancelled) showToast(event.error || '语音识别失败')
       break
     case 'closed':
+      stopWinCapture(false)
       if (speechState.value !== 'idle') {
         if (!voiceCancelled) showToast('语音识别已结束')
         speechState.value = 'idle'
@@ -585,6 +733,7 @@ function cancelVoice(): void {
     // 撤销已写入的临时识别结果
     state.drafts[voiceSessionId] = voicePrefix + voiceSuffix
   }
+  stopWinCapture(false)
   speechState.value = 'idle'
   void window.api.stopSpeech()
 }
@@ -614,13 +763,16 @@ async function startVoice(): Promise<void> {
   voiceToken = res.token
   if (voiceCancelled) {
     void window.api.stopSpeech()
+    return
   }
+  if (window.api.platform === 'win32') void startWinCapture(res.token)
 }
 
 function stopVoice(): void {
   if (speechState.value === 'recording' || speechState.value === 'starting') {
     voiceStopRequested = true
     speechState.value = 'stopping'
+    stopWinCapture(true)
     void window.api.stopSpeech()
   }
 }

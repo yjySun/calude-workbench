@@ -20,6 +20,8 @@ import BranchSwitcher from './BranchSwitcher.vue'
 
 const scroller = ref<HTMLDivElement | null>(null)
 let stickToBottom = true
+const searchShortcutTitle =
+  window.api?.platform === 'darwin' ? '搜索对话内容（⌘F）' : '搜索对话内容（Ctrl+F）'
 
 const examples = [
   '介绍一下这个项目的结构和主要模块',
@@ -264,7 +266,7 @@ function useExample(text: string): void {
         <button
           v-if="activeSession && messageList.length > 0"
           class="header-icon-btn"
-          title="搜索对话内容（⌘F）"
+          :title="searchShortcutTitle"
           @click="openSearch"
         >
           <Search :size="15" />
@@ -378,6 +380,11 @@ function useExample(text: string): void {
   border-bottom: 1px solid var(--border);
   -webkit-app-region: drag;
   background: var(--bg-content);
+}
+
+/* Windows 使用 titleBarOverlay，右上角留出窗口控制按钮位置 */
+:global(html.platform-win32) .chat-header {
+  padding-right: 150px;
 }
 
 .header-title {

@@ -9,11 +9,15 @@
   "author": "local",
   "scripts": {
     "build:speech": "bash scripts/build-speech-helper.sh",
-    "dev": "pnpm build:speech && electron-vite dev",
-    "build": "pnpm build:speech && electron-vite build",
+    "prepare:speech": "node scripts/prepare-speech.mjs",
+    "fetch:whisper:win": "node scripts/fetch-whisper-win.mjs",
+    "dev": "node scripts/prepare-speech.mjs && electron-vite dev",
+    "build": "node scripts/prepare-speech.mjs && electron-vite build",
     "start": "electron-vite preview",
     "typecheck": "vue-tsc --noEmit -p tsconfig.web.json && tsc --noEmit -p tsconfig.node.json",
-    "dist": "pnpm build:speech && electron-vite build && CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --mac"
+    "dist": "node scripts/prepare-speech.mjs && electron-vite build && CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --mac",
+    "dist:mac": "node scripts/prepare-speech.mjs && electron-vite build && CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --mac",
+    "dist:win": "node scripts/prepare-speech.mjs && electron-vite build && electron-builder --win"
   },
   "dependencies": {
     "@anthropic-ai/claude-agent-sdk": "0.3.347",

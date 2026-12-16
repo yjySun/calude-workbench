@@ -13,7 +13,9 @@ const KNOWN_FILE_NAME = /^(README|LICENSE|Makefile|Dockerfile|CHANGELOG|CONTRIBU
 
 /** 判断是否是常见的本机绝对路径（允许预览工作区之外的文件） */
 export function looksLikeAbsolutePath(file: string): boolean {
-  if (file.startsWith('~/')) return true
+  if (file.startsWith('~/') || file.startsWith('~\\')) return true
+  if (/^[a-zA-Z]:[\\/]/.test(file)) return true
+  if (file.startsWith('\\\\') || file.startsWith('//')) return true
   return /^\/(Users|home|private|tmp|var|opt|Volumes)\//.test(file)
 }
 

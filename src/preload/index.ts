@@ -9,6 +9,7 @@ function subscribe<T>(channel: string, callback: (payload: T) => void): () => vo
 }
 
 const api: ElectronApi = {
+  platform: process.platform,
   init: () => ipcRenderer.invoke('app:init'),
   addWorkspace: (path?: string) => ipcRenderer.invoke('workspace:add', path),
   listRecentWorkspaces: () => ipcRenderer.invoke('workspace:recent'),
@@ -55,6 +56,8 @@ const api: ElectronApi = {
     ipcRenderer.invoke('files:read', { workspaceId, path: filePath }),
   startSpeech: () => ipcRenderer.invoke('speech:start'),
   stopSpeech: () => ipcRenderer.invoke('speech:stop'),
+  sendSpeechAudio: (token, pcm) => ipcRenderer.send('speech:audio', { token, pcm }),
+  endSpeechAudio: (token) => ipcRenderer.send('speech:audioEnd', token),
   onSpeechEvent: (cb) => subscribe('speech:event', cb),
   onSessionState: (cb) => subscribe('session:state', cb),
   onSessionMessages: (cb) => subscribe('session:messages', cb),

@@ -6,9 +6,6 @@ asar: true
 files:
   - out/**
   - package.json
-extraResources:
-  - from: resources/bin/SpeechHelper.app
-    to: bin/SpeechHelper.app
 mac:
   target:
     - target: dmg
@@ -23,5 +20,25 @@ mac:
   extendInfo:
     NSMicrophoneUsageDescription: 用于录制语音输入
     NSSpeechRecognitionUsageDescription: 用于将语音输入转换为文字
+  extraResources:
+    - from: resources/bin/SpeechHelper.app
+      to: bin/SpeechHelper.app
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+  icon: build/icon.ico
+  artifactName: Claude-Workbench-Setup-${version}-${arch}.${ext}
+  extraResources:
+    - from: resources/whisper/win-x64
+      to: whisper/win-x64
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: Claude Workbench
 dmg:
   artifactName: Claude-Workbench-${version}-${arch}.${ext}

@@ -19,6 +19,8 @@ export interface SessionDetail {
 }
 
 export interface ElectronApi {
+  /** 当前运行平台（process.platform） */
+  platform: string
   init(): Promise<InitData>
   addWorkspace(path?: string): Promise<Workspace | null>
   listRecentWorkspaces(): Promise<RecentWorkspace[]>
@@ -52,6 +54,10 @@ export interface ElectronApi {
   readFile(workspaceId: string, filePath: string): Promise<import('./types').FilePreview>
   startSpeech(): Promise<import('./types').SpeechStartResult>
   stopSpeech(): Promise<void>
+  /** 仅 Windows 使用：推送一段 16k 单声道 PCM16 录音数据 */
+  sendSpeechAudio(token: string, pcm: Uint8Array): void
+  /** 仅 Windows 使用：录音结束 */
+  endSpeechAudio(token: string): void
   onSpeechEvent(cb: (event: import('./types').SpeechEvent) => void): () => void
   onSessionState(cb: (patch: SessionPatch) => void): () => void
   onSessionMessages(cb: (update: MessagesUpdate) => void): () => void

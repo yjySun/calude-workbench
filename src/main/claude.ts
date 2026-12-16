@@ -3,6 +3,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { query } from '@anthropic-ai/claude-agent-sdk'
+import { claudeSpawnOptions } from './claudeSpawn'
 import type {
   CanUseTool,
   PermissionResult,
@@ -397,6 +398,7 @@ export class SessionRuntime {
         abortController: this.abortController,
         canUseTool,
         env: buildClaudeEnv(),
+        ...claudeSpawnOptions(this.claudePath),
         stderr: (data: string) => {
           for (const line of data.split('\n')) {
             if (line.trim()) this.stderrTail.push(line.trim())
@@ -1046,6 +1048,20 @@ export function buildClaudeEnv(): Record<string, string> {
     if (typeof value === 'string') env[key] = value
   }
   const home = os.homedir()
+  if (process.platform === 'win32') {
+    const appData = process.env.APPDATA || path.join(home, 'AppData', 'Roaming')
+    const extraPaths = [
+      path.join(home, '.local', 'bin'),
+      path.join(home, '.claude', 'local'),
+      path.join(appData, 'npm')
+    ]
+    // Windows 环境变量键不区分大小写，避免同时出现 Path 与 PATH 两个键
+    const pathKey = Object.keys(env).find((key) => key.toLowerCase() === 'path') ?? 'Path'
+    const current = env[pathKey] || ''
+    const merged = [...extraPaths, ...current.split(path.delimiter)]
+    env[pathKey] = [...new Set(merged.filter(Boolean))].join(path.delimiter)
+    return env
+  }
   const extraPaths = [
     path.join(home, '.local', 'bin'),
     '/opt/homebrew/bin',
