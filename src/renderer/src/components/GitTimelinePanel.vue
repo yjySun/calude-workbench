@@ -185,8 +185,6 @@ interface CommitFilesState {
 
 const commitFiles = reactive<Record<string, CommitFilesState>>({})
 const expandedHash = ref<string | null>(null)
-/** 首次进入 / 切换范围或工作区时自动展开最新一条提交；用户手动折叠后不再自动展开 */
-let autoExpand = true
 
 function filesState(hash: string): CommitFilesState | undefined {
   return commitFiles[hash]
@@ -362,7 +360,6 @@ function openCommitOnWeb(commit: GitCommit): void {
 
 function toggleCommit(hash: string): void {
   hideHoverCardNow()
-  autoExpand = false
   if (expandedHash.value === hash) {
     expandedHash.value = null
     return
@@ -381,12 +378,6 @@ watch(
     }
     if (expandedHash.value && !list.some((c) => c.hash === expandedHash.value)) {
       expandedHash.value = null
-    }
-    if (autoExpand && !expandedHash.value && list.length > 0) {
-      autoExpand = false
-      expandedHash.value = list[0].hash
-      void ensureCommitFiles(list[0].hash)
-      void ensureCommitStats(list[0].hash)
     }
   },
   { immediate: true }
@@ -499,7 +490,6 @@ function setScope(next: GitLogScope): void {
   scope.value = next
   filter.value = ''
   expandedHash.value = null
-  autoExpand = true
   closeCommitDiff()
   void loadGitLog(props.workspaceId, { force: true, all: next === 'all' })
 }
@@ -530,7 +520,6 @@ watch(
     resetCommitFiles()
     resetCommitStats()
     expandedHash.value = null
-    autoExpand = true
     filter.value = ''
     const cached = state.gitLog[id]
     scope.value = cached?.scope === 'all' ? 'all' : 'head'
