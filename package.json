@@ -17,6 +17,8 @@
     "typecheck": "vue-tsc --noEmit -p tsconfig.web.json && tsc --noEmit -p tsconfig.node.json",
     "dist": "node scripts/prepare-speech.mjs && electron-vite build && CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --mac",
     "dist:mac": "node scripts/prepare-speech.mjs && electron-vite build && CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --mac",
+    "dist:mac:arm64": "node scripts/prepare-speech.mjs && electron-vite build && CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --mac dmg:arm64",
+    "dist:mac:x64": "node scripts/prepare-speech.mjs && electron-vite build && CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --mac dmg:x64",
     "dist:win": "node scripts/fetch-whisper-win.mjs && electron-vite build && electron-builder --win"
   },
   "dependencies": {
@@ -41,6 +43,15 @@
     "onlyBuiltDependencies": [
       "electron",
       "esbuild"
-    ]
+    ],
+    "supportedArchitectures": {
+      "os": [
+        "current"
+      ],
+      "cpu": [
+        "current",
+        "x64"
+      ]
+    }
   }
 }

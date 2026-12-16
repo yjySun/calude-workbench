@@ -6,11 +6,15 @@ asar: true
 files:
   - out/**
   - package.json
+  # 只打包目标架构的 Claude Agent SDK 原生二进制（node_modules 仅支持以 ! 开头的排除规则）；
+  # pnpm 会同时安装 darwin-arm64 与 darwin-x64 两个包，这里用 ${arch} 排除另一个架构，避免安装包体积翻倍。
+  - "!**/@anthropic-ai/claude-agent-sdk-darwin-!(${arch})/**"
 mac:
   target:
     - target: dmg
       arch:
         - arm64
+        - x64
   category: public.app-category.developer-tools
   # 使用 ad-hoc 签名（"-"）：macOS 只允许已签名的应用发送系统通知，
   # 不签名时 Notification 会失败并退回 osascript，通知会归属「脚本编辑器」且点击跳错应用。

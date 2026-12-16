@@ -18,7 +18,7 @@
 
 ## 环境要求
 
-- macOS（Apple Silicon）或 Windows 10/11（x64）
+- macOS 13+（Apple Silicon 或 Intel）或 Windows 10/11（x64）
 - 已安装 Claude Code CLI（macOS：`claude` 在 `~/.local/bin`、`/opt/homebrew/bin`、`/usr/local/bin` 之一；Windows：native 安装的 `claude.exe` 或 npm 全局的 `claude.cmd`，也可通过 `CLAUDE_CLI_PATH` 指定）
 - 开发：Node.js 24+、pnpm 10+
 
@@ -26,21 +26,53 @@
 
 ```bash
 pnpm install
-pnpm dev          # 开发模式运行（Windows 首次会自动下载语音资源）
-pnpm typecheck    # 类型检查
-pnpm build        # 构建 main / preload / renderer
-pnpm dist         # 构建并打包 mac arm64 DMG 到 release/
-pnpm dist:win     # 在 Windows 上构建并打包 NSIS 安装包 exe 到 release/
+pnpm dev            # 开发模式运行（Windows 首次会自动下载语音资源）
+pnpm typecheck      # 类型检查
+pnpm build          # 构建 main / preload / renderer
+
+# macOS 打包（产物在 release/）
+pnpm dist:mac       # 同时打包 arm64（Apple Silicon）+ x64（Intel）两个 DMG
+pnpm dist:mac:arm64 # 仅打包 Apple Silicon DMG
+pnpm dist:mac:x64   # 仅打包 Intel Mac DMG
+
+# Windows 打包（在 Windows 上执行）
+pnpm dist:win       # 构建并打包 NSIS 安装包 exe 到 release/
 ```
 
 > 如果 Electron 二进制下载缓慢，可先设置镜像：
 > `ELECTRON_MIRROR="https://npmmirror.com/mirrors/electron/" node node_modules/electron/install.js`
 
+### macOS 打包说明（Apple Silicon / Intel 双架构）
+
+- **产物**：`release/Claude-Workbench-<version>-arm64.dmg`（Apple Silicon）和 `release/Claude-Workbench-<version>-x64.dmg`（Intel Mac）。
+- **交叉打包**：在 Apple Silicon Mac 上可以直接执行 `pnpm dist:mac:x64` 打出 Intel 版，不需要 Intel 机器；反过来 Intel Mac 也能用同样方式打 arm64 版。首次交叉打包会下载目标架构的 Electron 二进制（约 100MB，缓存在 `~/Library/Caches/electron`）。
+- **国内网络建议走镜像**（避免卡在 Electron 下载）：
+  ```bash
+  ELECTRON_MIRROR="https://npmmirror.com/mirrors/electron/" \
+  ELECTRON_BUILDER_BINARIES_MIRROR="https://npmmirror.com/mirrors/electron-builder-binaries/" \
+  pnpm dist:mac
+  ```
+- **依赖准备**：`package.json` 的 `pnpm.supportedArchitectures` 已配置为 `os: [current]`、`cpu: [current, x64]`，因此 `pnpm install` 会同时安装 `@anthropic-ai/claude-agent-sdk` 的 `darwin-arm64` 与 `darwin-x64` 原生包（Intel Mac 上只装 x64）。打包时 `electron-builder.yml` 的 `files` 规则会按目标架构只保留对应的一份 SDK 二进制（例如 arm64 包里不会带 darwin-x64）。注意：修改该配置后需要重新执行一次 `pnpm install`。
+- **语音组件**：`pnpm dist:mac*` 会先执行 `prepare:speech` → `scripts/build-speech-helper.sh`，用 `swiftc` 分别编译 `arm64` 和 `x86_64` 后通过 `lipo` 合并为通用二进制（最低系统 `macOS 13.0`，与 Electron 45 一致），两个 DMG 共用同一个 `SpeechHelper.app`。
+- **验证产物**：
+  ```bash
+  # 语音组件应为 x86_64 + arm64 通用二进制
+  lipo -info "release/mac/Claude Workbench.app/Contents/Resources/bin/SpeechHelper.app/Contents/MacOS/speech-helper"
+  # 打包后的 app 主程序架构：arm64 版为 arm64，Intel 版为 x86_64
+  file "release/mac/Claude Workbench.app/Contents/MacOS/Claude Workbench"
+  file "release/mac-arm64/Claude Workbench.app/Contents/MacOS/Claude Workbench"
+  # 检查 SDK 原生二进制是否对应目标架构（x64 包只有 darwin-x64，arm64 包只有 darwin-arm64）
+  ls "release/mac/Claude Workbench.app/Contents/Resources/app.asar.unpacked/node_modules/@anthropic-ai/"
+  ls "release/mac-arm64/Claude Workbench.app/Contents/Resources/app.asar.unpacked/node_modules/@anthropic-ai/"
+  ```
+- **测试 Intel 版**：在 Apple Silicon Mac 上安装 Rosetta 2（`softwareupdate --install-rosetta`）后可直接打开 x64 版；正式验证建议在 Intel Mac 上安装测试。
+- **Intel Mac 上的本机 CLI**：应用会探测 `/usr/local/bin/claude`（Intel 版 Homebrew 的默认路径），用 npm 全局安装的 x64 `claude` 也可以正常工作。
+
 ## 安装
 
 **macOS**
 
-1. 打开 `release/Claude-Workbench-0.1.0-arm64.dmg`，把 **Claude Workbench** 拖进「应用程序」。
+1. 按芯片选择安装包：Apple Silicon 打开 `release/Claude-Workbench-0.1.0-arm64.dmg`，Intel Mac 打开 `release/Claude-Workbench-0.1.0-x64.dmg`，把 **Claude Workbench** 拖进「应用程序」。
 2. 由于安装包未做 Apple 公证，首次打开若提示“无法验证开发者”，请在「应用程序」中右键 → 打开；或执行：
    ```bash
    xattr -cr "/Applications/Claude Workbench.app"
