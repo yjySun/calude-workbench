@@ -3,6 +3,10 @@ productName: Claude Workbench
 directories:
   output: release
 asar: true
+# node-pty 自带各平台预编译二进制（N-API，见 prebuilds/），运行时按平台/架构加载，
+# 无需 @electron/rebuild 重建。重建在 macOS 上交叉编译 Windows 时会调用 node-gyp 并失败
+# （node-gyp does not support cross-compiling native modules from source），故关闭。
+npmRebuild: false
 # node-pty 是原生模块，必须解包到 app.asar.unpacked 才能加载 .node 与 spawn-helper
 asarUnpack:
   - node_modules/node-pty/**
