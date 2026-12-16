@@ -339,6 +339,7 @@ function useExample(text: string): void {
               :data-message-id="msg.id"
               :message="msg"
               :streaming="idx === streamingIndex"
+              @resent="onSent"
             />
             <QuestionPanel
               v-if="activeQuestion"

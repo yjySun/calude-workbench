@@ -6,10 +6,12 @@ import {
   ChevronDown,
   ChevronRight,
   Copy,
+  Loader2,
+  RotateCcw,
   Sparkles
 } from 'lucide-vue-next'
 import type { ChatMessage } from '@shared/types'
-import { activeWorkspace, openFilePreview, state } from '../store'
+import { activeRunning, activeWorkspace, openFilePreview, sendMessage, state } from '../store'
 import {
   looksLikeAbsolutePath,
   looksLikeRelativeFilePath,
@@ -24,6 +26,8 @@ const props = defineProps<{
   message: ChatMessage
   streaming: boolean
 }>()
+
+const emit = defineEmits<{ (e: 'resent'): void }>()
 
 const openThinking = reactive<Record<number, boolean>>({})
 const copied = ref(false)
@@ -132,21 +136,50 @@ async function copyUserText(): Promise<void> {
     copied.value = false
   }, 1600)
 }
+
+const resending = ref(false)
+
+const canResend = computed(
+  () => !activeRunning.value && (userText.value.trim().length > 0 || userImages.value.length > 0)
+)
+
+async function resendMessage(): Promise<void> {
+  if (!canResend.value || resending.value) return
+  resending.value = true
+  try {
+    const ok = await sendMessage(userText.value, userImages.value)
+    if (ok) emit('resent')
+  } finally {
+    resending.value = false
+  }
+}
 </script>
 
 <template>
   <div class="message" :class="isUser ? 'user' : 'assistant'">
     <template v-if="isUser">
       <div class="user-row">
-        <button
-          v-if="userText.trim().length > 0"
-          class="user-copy-btn"
-          title="复制问题"
-          @click="copyUserText"
-        >
-          <Check v-if="copied" :size="13" />
-          <Copy v-else :size="13" />
-        </button>
+        <div class="user-actions">
+          <button
+            v-if="userText.trim().length > 0"
+            class="user-action-btn"
+            title="复制问题"
+            @click="copyUserText"
+          >
+            <Check v-if="copied" :size="13" />
+            <Copy v-else :size="13" />
+          </button>
+          <button
+            v-if="userText.trim().length > 0 || userImages.length > 0"
+            class="user-action-btn"
+            :class="{ disabled: !canResend }"
+            :title="activeRunning ? '当前对话执行中，完成后可重新发送' : '重新发送'"
+            @click="resendMessage"
+          >
+            <Loader2 v-if="resending" :size="13" class="spin" />
+            <RotateCcw v-else :size="13" />
+          </button>
+        </div>
         <div class="user-bubble" :class="{ 'with-images': userImages.length > 0 }">
           <div v-if="userImages.length > 0" class="user-images">
             <button
@@ -247,10 +280,17 @@ async function copyUserText(): Promise<void> {
   max-width: 82%;
 }
 
-.user-copy-btn {
+.user-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin-top: 4px;
+  flex-shrink: 0;
+}
+
+.user-action-btn {
   width: 24px;
   height: 24px;
-  margin-top: 4px;
   border-radius: 6px;
   display: inline-flex;
   align-items: center;
@@ -261,13 +301,37 @@ async function copyUserText(): Promise<void> {
   transition: opacity 0.12s, background 0.12s, color 0.12s;
 }
 
-.message.user:hover .user-copy-btn {
+.message.user:hover .user-action-btn {
   opacity: 1;
 }
 
-.user-copy-btn:hover {
+.user-action-btn:hover {
   background: var(--bg-hover);
   color: var(--text);
+}
+
+.user-action-btn.disabled {
+  cursor: default;
+  opacity: 0.35;
+}
+
+.message.user:hover .user-action-btn.disabled {
+  opacity: 0.35;
+}
+
+.user-action-btn.disabled:hover {
+  background: transparent;
+  color: var(--text-muted);
+}
+
+.spin {
+  animation: spin 1s linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
 }
 
 .user-bubble {
