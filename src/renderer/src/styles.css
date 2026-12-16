@@ -44,6 +44,10 @@
   --warning-border: rgba(185, 134, 46, 0.3);
   --warning-text: #8a6417;
 
+  /* git 文件状态着色（参考 VS Code） */
+  --git-modified: #ad6b2f;
+  --git-deleted: #8c8880;
+
   --user-bubble-bg: #eae4da;
   --pre-bg: #f4efe6;
   --code-inline-bg: rgba(63, 48, 33, 0.07);
@@ -148,6 +152,10 @@
   --warning-soft: rgba(217, 164, 65, 0.1);
   --warning-border: rgba(217, 164, 65, 0.3);
   --warning-text: #e5c27c;
+
+  /* git 文件状态着色（参考 VS Code） */
+  --git-modified: #e0ac70;
+  --git-deleted: #8d887f;
 
   --user-bubble-bg: #2e2c29;
   --pre-bg: #151514;

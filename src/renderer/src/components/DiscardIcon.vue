@@ -1,12 +1,12 @@
 <script setup lang="ts">
-withDefaults(defineProps<{ size?: number }>(), { size: 14 })
+withDefaults(defineProps<{ size?: number }>(), { size: 12 })
 </script>
 
 <template>
   <svg
     :width="size"
     :height="size"
-    viewBox="44 25 233 249"
+    viewBox="36 18 250 263"
     fill="currentColor"
     aria-hidden="true"
     class="discard-icon"

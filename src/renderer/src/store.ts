@@ -955,8 +955,9 @@ async function reloadGitAfterMutation(workspaceId: string): Promise<void> {
 }
 
 export async function stageGitPaths(workspaceId: string, paths: string[]): Promise<boolean> {
+  const list = [...paths]
   try {
-    await window.api.stageGitPaths(workspaceId, paths)
+    await window.api.stageGitPaths(workspaceId, list)
     return true
   } catch (err) {
     showToast(`暂存失败：${cleanErrorMessage(err)}`)
@@ -967,8 +968,9 @@ export async function stageGitPaths(workspaceId: string, paths: string[]): Promi
 }
 
 export async function unstageGitPaths(workspaceId: string, paths: string[]): Promise<boolean> {
+  const list = [...paths]
   try {
-    await window.api.unstageGitPaths(workspaceId, paths)
+    await window.api.unstageGitPaths(workspaceId, list)
     return true
   } catch (err) {
     showToast(`取消暂存失败：${cleanErrorMessage(err)}`)
@@ -979,9 +981,10 @@ export async function unstageGitPaths(workspaceId: string, paths: string[]): Pro
 }
 
 export async function discardGitPaths(workspaceId: string, paths: string[]): Promise<boolean> {
+  const list = [...paths]
   try {
-    await window.api.discardGitPaths(workspaceId, paths)
-    const label = paths.length === 1 ? paths[0] : `${paths.length} 个文件`
+    await window.api.discardGitPaths(workspaceId, list)
+    const label = list.length === 1 ? list[0] : `${list.length} 个文件`
     showToast(`已放弃对 ${label} 的更改`)
     return true
   } catch (err) {

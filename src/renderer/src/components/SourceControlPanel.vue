@@ -476,13 +476,15 @@ function askDiscardAll(): void {
 async function confirmDiscard(): Promise<void> {
   const req = pendingDiscard.value
   if (!req) return
+  // 取出纯数组再跨 IPC 传递：Vue 的响应式 Proxy 无法被结构化克隆
+  const paths = [...req.paths]
   pendingDiscard.value = null
-  for (const path of req.paths) busyPaths.add(path)
+  for (const path of paths) busyPaths.add(path)
   try {
-    const ok = await discardGitPaths(props.workspaceId, req.paths)
-    if (ok && active.value && req.paths.includes(active.value.path)) syncActive()
+    const ok = await discardGitPaths(props.workspaceId, paths)
+    if (ok && active.value && paths.includes(active.value.path)) syncActive()
   } finally {
-    for (const path of req.paths) busyPaths.delete(path)
+    for (const path of paths) busyPaths.delete(path)
   }
 }
 
@@ -602,6 +604,7 @@ onBeforeUnmount(() => {
         <div class="sc-diff-title">
           <span
             class="sc-diff-name"
+            :class="statusMeta(active.change.status).cls"
             :title="
               active.change.origPath
                 ? `${active.change.path} ← ${active.change.origPath}`
@@ -637,7 +640,7 @@ onBeforeUnmount(() => {
             title="放弃更改"
             @click="askDiscard(active.path)"
           >
-            <DiscardIcon :size="14" />
+            <DiscardIcon :size="12" />
           </button>
           <button
             type="button"
@@ -731,7 +734,7 @@ onBeforeUnmount(() => {
                   :disabled="groupBusy !== null"
                   @click="askDiscardAll"
                 >
-                  <DiscardIcon :size="13" />
+                  <DiscardIcon :size="11" />
                 </button>
                 <button
                   v-if="!section.staged"
@@ -788,7 +791,9 @@ onBeforeUnmount(() => {
                     @click="openDiff(row.change, section.staged)"
                   >
                     <FileText :size="14" class="sc-file-icon" />
-                    <span class="sc-file-name">{{ row.name }}</span>
+                    <span class="sc-file-name" :class="statusMeta(row.change.status).cls">{{
+                      row.name
+                    }}</span>
                   </button>
                   <span
                     class="sc-badge"
@@ -805,7 +810,7 @@ onBeforeUnmount(() => {
                       :disabled="busyPaths.has(row.path)"
                       @click="askDiscard(row.path)"
                     >
-                      <DiscardIcon :size="13" />
+                      <DiscardIcon :size="11" />
                     </button>
                     <button
                       v-if="!section.staged"
@@ -1176,6 +1181,32 @@ onBeforeUnmount(() => {
   text-overflow: ellipsis;
 }
 
+.sc-file-name.modified,
+.sc-file-name.renamed,
+.sc-diff-name.modified,
+.sc-diff-name.renamed {
+  color: var(--git-modified);
+}
+
+.sc-file-name.added,
+.sc-file-name.untracked,
+.sc-diff-name.added,
+.sc-diff-name.untracked {
+  color: var(--success);
+}
+
+.sc-file-name.deleted,
+.sc-diff-name.deleted {
+  color: var(--git-deleted);
+  text-decoration: line-through;
+  text-decoration-thickness: 1px;
+}
+
+.sc-file-name.conflicted,
+.sc-diff-name.conflicted {
+  color: var(--danger);
+}
+
 .sc-badge {
   flex-shrink: 0;
   width: 15px;
@@ -1191,17 +1222,17 @@ onBeforeUnmount(() => {
   color: var(--success);
 }
 
-.sc-badge.modified {
-  color: var(--warning);
+.sc-badge.modified,
+.sc-badge.renamed {
+  color: var(--git-modified);
 }
 
-.sc-badge.deleted,
+.sc-badge.deleted {
+  color: var(--git-deleted);
+}
+
 .sc-badge.conflicted {
   color: var(--danger);
-}
-
-.sc-badge.renamed {
-  color: var(--accent);
 }
 
 .sc-row-actions {
