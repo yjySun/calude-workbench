@@ -708,6 +708,16 @@ function onSessionDrop(e: DragEvent, session: SessionState): void {
         <Bell v-if="state.notifyEnabled" :size="13" />
         <BellOff v-else :size="13" />
       </button>
+      <button
+        class="provider-btn"
+        :class="{ on: !!currentProviderName }"
+        :title="currentProviderName ? `当前 Claude 中转站：${currentProviderName}` : '配置 Claude 中转站'"
+        aria-label="配置 Claude 中转站"
+        @click="openProviderDialog"
+      >
+        <Server :size="13" :stroke-width="1.9" />
+        <span class="provider-dot"></span>
+      </button>
       <ThemeToggle />
     </div>
 
@@ -1019,18 +1029,6 @@ function onSessionDrop(e: DragEvent, session: SessionState): void {
     </div>
 
     <div class="sidebar-footer">
-      <button
-        class="provider-entry"
-        :title="currentProviderName ? `当前 Claude 中转站：${currentProviderName}` : '配置 Claude 中转站'"
-        @click="openProviderDialog"
-      >
-        <Server :size="13" :stroke-width="1.9" class="provider-entry-icon" />
-        <span class="provider-entry-label">中转站</span>
-        <span class="provider-entry-name" :class="{ empty: !currentProviderName }">
-          {{ currentProviderName || '未选择' }}
-        </span>
-        <ChevronRight :size="12" class="provider-entry-chev" />
-      </button>
       <div class="usage-stats">
         <div v-for="row in usageRows" :key="row.key" class="usage-row" :title="row.tip">
           <span class="usage-label">{{ row.label }}</span>
@@ -1808,53 +1806,41 @@ function onSessionDrop(e: DragEvent, session: SessionState): void {
   padding: 0 13px 8px;
 }
 
-.provider-entry {
-  width: 100%;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  height: 30px;
-  padding: 0 6px;
-  margin-bottom: 5px;
+.provider-btn {
+  position: relative;
+  width: 24px;
+  height: 24px;
   border-radius: 7px;
-  font-size: 12px;
-  color: var(--text-secondary);
-  text-align: left;
-  transition: background 0.12s;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-muted);
+  -webkit-app-region: no-drag;
+  transition: background 0.12s, color 0.12s;
 }
 
-.provider-entry:hover {
+.provider-btn:hover {
   background: var(--bg-hover);
-}
-
-.provider-entry-icon {
-  color: var(--text-muted);
-  flex-shrink: 0;
-}
-
-.provider-entry-label {
-  color: var(--text-muted);
-  flex-shrink: 0;
-}
-
-.provider-entry-name {
-  flex: 1;
-  min-width: 0;
   color: var(--text);
-  font-weight: 500;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
-.provider-entry-name.empty {
-  color: var(--text-faint);
-  font-weight: 400;
+.provider-btn.on {
+  color: var(--accent);
 }
 
-.provider-entry-chev {
-  color: var(--text-faint);
-  flex-shrink: 0;
+.provider-dot {
+  position: absolute;
+  right: 3px;
+  bottom: 3px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--text-faint);
+  box-shadow: 0 0 0 1.5px var(--bg);
+}
+
+.provider-btn.on .provider-dot {
+  background: var(--accent);
 }
 
 /* 花费 / token 统计 */
