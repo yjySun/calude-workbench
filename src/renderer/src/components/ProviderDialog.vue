@@ -5,6 +5,7 @@ import {
   ArrowLeft,
   Check,
   CheckCircle2,
+  Copy,
   Eye,
   EyeOff,
   Globe,
@@ -339,6 +340,31 @@ function onDelete(provider: ClaudeProvider): void {
   if (formMode.value?.kind === 'edit' && formMode.value.id === provider.id) formMode.value = null
   void removeProvider(provider.id)
 }
+
+const duplicatingId = ref<string | null>(null)
+
+/** 生成不与现有配置重名的副本名称：xxx 副本、xxx 副本 2 … */
+function duplicateNameOf(baseName: string): string {
+  const names = new Set(state.providers.map((p) => p.name))
+  const base = `${baseName} 副本`
+  if (!names.has(base)) return base
+  let index = 2
+  while (names.has(`${base} ${index}`)) index += 1
+  return `${base} ${index}`
+}
+
+async function onDuplicate(provider: ClaudeProvider): Promise<void> {
+  if (duplicatingId.value) return
+  duplicatingId.value = provider.id
+  try {
+    await saveProvider(null, {
+      name: duplicateNameOf(provider.name),
+      env: { ...provider.env }
+    })
+  } finally {
+    duplicatingId.value = null
+  }
+}
 </script>
 
 <template>
@@ -444,6 +470,16 @@ function onDelete(provider: ClaudeProvider): void {
                 @click="onSwitch(provider)"
               >
                 {{ state.currentProviderId === provider.id ? '使用中' : switchingId === provider.id ? '切换中…' : '切换' }}
+              </button>
+              <button
+                class="icon-action"
+                :disabled="duplicatingId !== null"
+                :title="duplicatingId === provider.id ? '复制中…' : '复制配置'"
+                :aria-label="`复制「${provider.name}」配置`"
+                @click="onDuplicate(provider)"
+              >
+                <Loader2 v-if="duplicatingId === provider.id" :size="13" class="spin" />
+                <Copy v-else :size="13" />
               </button>
               <button
                 class="icon-action"
