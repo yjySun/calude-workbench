@@ -3,6 +3,8 @@ import type {
   ChatMessage,
   FileAttachment,
   FilePreview,
+  GitChange,
+  GitChanges,
   GitStatus,
   ImageAttachment,
   ModelOption,
@@ -74,6 +76,10 @@ interface AppState {
   filesLoading: Record<string, boolean>
   git: Record<string, GitStatus>
   gitLoading: Record<string, boolean>
+  /** 源代码管理面板：暂存 / 未暂存改动列表 */
+  gitChanges: Record<string, GitChanges>
+  gitChangesLoading: Record<string, boolean>
+  sourceControlOpen: boolean
   /** 侧边栏文件预览面板 */
   filePreview: FilePreviewView | null
   /** 内置终端面板 */
@@ -117,6 +123,9 @@ export const state = reactive<AppState>({
   filesLoading: {},
   git: {},
   gitLoading: {},
+  gitChanges: {},
+  gitChangesLoading: {},
+  sourceControlOpen: false,
   filePreview: null,
   terminalOpen: false,
   terminalMaximized: false,
@@ -360,6 +369,11 @@ function registerEvents(): void {
     if (patch.state.running) {
       delete state.unread[patch.sessionId]
     } else if (wasRunning) {
+      const wsId = patch.state.workspaceId
+      if (wsId) {
+        void loadGitStatus(wsId, true)
+        if (state.gitChanges[wsId] || state.sourceControlOpen) void loadGitChanges(wsId, true)
+      }
       if (isViewingSession(patch.sessionId)) {
         delete state.unread[patch.sessionId]
       } else {
@@ -384,6 +398,10 @@ function registerEvents(): void {
     if (state.filePreview?.workspaceId === workspaceId) closeFilePreview()
     state.workspaces = state.workspaces.filter((w) => w.id !== workspaceId)
     delete state.collapsed[workspaceId]
+    delete state.git[workspaceId]
+    delete state.gitLoading[workspaceId]
+    delete state.gitChanges[workspaceId]
+    delete state.gitChangesLoading[workspaceId]
     for (const id of sessionIds) {
       delete state.sessions[id]
       delete state.messages[id]
@@ -770,6 +788,7 @@ export async function openFilePreview(
   filePath: string
 ): Promise<void> {
   if (!workspaceId || !filePath) return
+  state.sourceControlOpen = false
   const seq = ++previewSeq
   const prev = state.filePreview
   const keepData = prev && prev.workspaceId === workspaceId && prev.path === filePath ? prev.data : null
@@ -853,6 +872,9 @@ export async function checkoutBranch(workspaceId: string, branch: string): Promi
   try {
     await window.api.checkoutBranch(workspaceId, branch)
     await loadGitStatus(workspaceId, true)
+    if (state.gitChanges[workspaceId] || state.sourceControlOpen) {
+      void loadGitChanges(workspaceId, true)
+    }
     showToast(`已切换到分支 ${branch}`)
     return true
   } catch (err) {
@@ -876,7 +898,108 @@ export async function commitWorkspaceChanges(workspaceId: string, push: boolean)
     return false
   } finally {
     await loadGitStatus(workspaceId, true)
+    if (state.gitChanges[workspaceId] || state.sourceControlOpen) {
+      void loadGitChanges(workspaceId, true)
+    }
   }
+}
+
+const gitChangesPending = new Set<string>()
+
+export function toggleSourceControl(): void {
+  setSourceControlOpen(!state.sourceControlOpen)
+}
+
+export function setSourceControlOpen(open: boolean): void {
+  if (state.sourceControlOpen === open) return
+  state.sourceControlOpen = open
+  if (!open) return
+  if (state.filePreview) closeFilePreview()
+  const workspaceId = activeWorkspace.value?.id
+  if (workspaceId) {
+    void loadGitChanges(workspaceId, true)
+    void loadGitStatus(workspaceId, true)
+  }
+}
+
+/** 拉取工作区的暂存 / 未暂存改动列表 */
+export async function loadGitChanges(workspaceId: string, force = false): Promise<void> {
+  if (!workspaceId) return
+  if (state.gitChangesLoading[workspaceId]) {
+    if (force) gitChangesPending.add(workspaceId)
+    return
+  }
+  if (!force && state.gitChanges[workspaceId]) return
+  state.gitChangesLoading[workspaceId] = true
+  try {
+    const changes = await window.api.getGitChanges(workspaceId)
+    if (changes) {
+      state.gitChanges[workspaceId] = changes
+      const status = state.git[workspaceId]
+      if (status && status.isGit === changes.isGit) {
+        const count = new Set([...changes.staged, ...changes.unstaged].map((c) => c.path)).size
+        status.dirty = count > 0
+        status.changedFiles = count
+      }
+    }
+  } catch (err) {
+    console.warn('[git] 读取改动列表失败', err)
+  } finally {
+    state.gitChangesLoading[workspaceId] = false
+    if (gitChangesPending.delete(workspaceId)) void loadGitChanges(workspaceId, true)
+  }
+}
+
+async function reloadGitAfterMutation(workspaceId: string): Promise<void> {
+  await Promise.all([loadGitChanges(workspaceId, true), loadGitStatus(workspaceId, true)])
+}
+
+export async function stageGitPaths(workspaceId: string, paths: string[]): Promise<boolean> {
+  try {
+    await window.api.stageGitPaths(workspaceId, paths)
+    return true
+  } catch (err) {
+    showToast(`暂存失败：${cleanErrorMessage(err)}`)
+    return false
+  } finally {
+    await reloadGitAfterMutation(workspaceId)
+  }
+}
+
+export async function unstageGitPaths(workspaceId: string, paths: string[]): Promise<boolean> {
+  try {
+    await window.api.unstageGitPaths(workspaceId, paths)
+    return true
+  } catch (err) {
+    showToast(`取消暂存失败：${cleanErrorMessage(err)}`)
+    return false
+  } finally {
+    await reloadGitAfterMutation(workspaceId)
+  }
+}
+
+export async function discardGitPaths(workspaceId: string, paths: string[]): Promise<boolean> {
+  try {
+    await window.api.discardGitPaths(workspaceId, paths)
+    const label = paths.length === 1 ? paths[0] : `${paths.length} 个文件`
+    showToast(`已放弃对 ${label} 的更改`)
+    return true
+  } catch (err) {
+    showToast(`放弃更改失败：${cleanErrorMessage(err)}`)
+    return false
+  } finally {
+    await reloadGitAfterMutation(workspaceId)
+  }
+}
+
+/** 便捷查询：按路径在改动列表里定位文件 */
+export function findGitChange(
+  changes: GitChanges | undefined,
+  path: string,
+  staged: boolean
+): GitChange | undefined {
+  if (!changes) return undefined
+  return (staged ? changes.staged : changes.unstaged).find((c) => c.path === path)
 }
 
 function applyTerminalPatch(tab: TerminalTabView, patch: TerminalPatch): void {

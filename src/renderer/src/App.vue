@@ -4,6 +4,7 @@ import { activeWorkspace, initApp, state } from './store'
 import Sidebar from './components/Sidebar.vue'
 import ChatView from './components/ChatView.vue'
 import FilePreviewPanel from './components/FilePreviewPanel.vue'
+import SourceControlPanel from './components/SourceControlPanel.vue'
 import PermissionDialog from './components/PermissionDialog.vue'
 import TerminalPanel from './components/TerminalPanel.vue'
 
@@ -19,6 +20,10 @@ onMounted(() => {
       <ChatView />
       <TerminalPanel v-if="state.terminalOpen && activeWorkspace" />
     </main>
+    <SourceControlPanel
+      v-if="state.sourceControlOpen && activeWorkspace"
+      :workspace-id="activeWorkspace.id"
+    />
     <FilePreviewPanel v-if="state.filePreview" />
     <PermissionDialog v-if="state.permissions.length > 0" :request="state.permissions[0]" />
     <Transition name="toast">

@@ -25,7 +25,12 @@ import { readTerminalScripts, TerminalManager } from './terminal'
 import type {
   FileAttachment,
   FilePreview,
+  GitChange,
+  GitChanges,
+  GitChangeStatus,
   GitCommitResult,
+  GitDiffHunk,
+  GitFileDiff,
   GitStatus,
   ImageAttachment,
   InitData,
@@ -852,6 +857,307 @@ async function commitWorkspace(workspacePath: string, push: boolean): Promise<Gi
   return { hash, branch, message, pushed: push, files: stagedFiles.length }
 }
 
+function mapGitStatusCode(code: string): GitChangeStatus | null {
+  switch (code) {
+    case 'A':
+      return 'added'
+    case 'M':
+    case 'T':
+      return 'modified'
+    case 'D':
+      return 'deleted'
+    case 'R':
+      return 'renamed'
+    case 'C':
+      return 'added'
+    case 'U':
+      return 'conflicted'
+    default:
+      return null
+  }
+}
+
+/** 解析 `git status --porcelain=v1 -z -uall`，拆分为暂存区与工作区两组改动 */
+async function readGitChanges(workspacePath: string): Promise<GitChanges> {
+  const empty: GitChanges = { isGit: false, staged: [], unstaged: [] }
+  if (!fs.existsSync(workspacePath)) return empty
+  try {
+    const inside = (
+      await execGit(workspacePath, ['rev-parse', '--is-inside-work-tree'], 5000)
+    ).trim()
+    if (inside !== 'true') return empty
+  } catch {
+    return empty
+  }
+
+  let raw: string
+  try {
+    raw = await execGit(
+      workspacePath,
+      ['status', '--porcelain=v1', '-z', '-uall', '--find-renames'],
+      10_000
+    )
+  } catch {
+    return { isGit: true, staged: [], unstaged: [] }
+  }
+
+  const staged: GitChange[] = []
+  const unstaged: GitChange[] = []
+  const tokens = raw.split('\0')
+  for (let i = 0; i < tokens.length; i++) {
+    const entry = tokens[i]
+    if (!entry || entry.length < 3) continue
+    const x = entry[0]
+    const y = entry[1]
+    const p = entry.slice(3)
+    if (!p) continue
+
+    if (x === '?' && y === '?') {
+      unstaged.push({ path: p, status: 'untracked' })
+      continue
+    }
+    if (x === '!' && y === '!') continue
+
+    // 重命名 / 复制的 -z 输出：`XY new\0old\0`
+    let origPath: string | undefined
+    if (x === 'R' || x === 'C' || y === 'R' || y === 'C') {
+      const orig = tokens[i + 1]
+      if (orig) {
+        origPath = orig
+        i++
+      }
+    }
+
+    const conflict =
+      x === 'U' || y === 'U' || (x === 'A' && y === 'A') || (x === 'D' && y === 'D')
+    if (conflict) {
+      unstaged.push({ path: p, status: 'conflicted', ...(origPath ? { origPath } : {}) })
+      continue
+    }
+
+    const indexStatus = mapGitStatusCode(x)
+    if (indexStatus) {
+      staged.push({ path: p, status: indexStatus, ...(origPath ? { origPath } : {}) })
+    }
+    const workStatus = mapGitStatusCode(y)
+    if (workStatus) {
+      unstaged.push({ path: p, status: workStatus })
+    }
+  }
+
+  const byPath = (a: GitChange, b: GitChange): number => a.path.localeCompare(b.path)
+  staged.sort(byPath)
+  unstaged.sort(byPath)
+  return { isGit: true, staged, unstaged }
+}
+
+const GIT_DIFF_MAX_CHARS = 300_000
+const GIT_UNTRACKED_MAX_BYTES = 1024 * 1024
+const GIT_UNTRACKED_MAX_LINES = 5000
+
+function parseUnifiedDiff(raw: string): GitDiffHunk[] {
+  const hunks: GitDiffHunk[] = []
+  let current: GitDiffHunk | null = null
+  const lines = raw.replace(/\n$/, '').split('\n')
+  for (const line of lines) {
+    if (line.startsWith('@@')) {
+      const end = line.indexOf('@@', 2)
+      const header = end >= 0 ? line.slice(0, end + 2) : line
+      current = { header, lines: [] }
+      hunks.push(current)
+      continue
+    }
+    if (!current) continue
+    if (line.startsWith('+')) current.lines.push({ kind: 'add', text: line.slice(1) })
+    else if (line.startsWith('-')) current.lines.push({ kind: 'del', text: line.slice(1) })
+    else if (line.startsWith('\\')) continue
+    else current.lines.push({ kind: 'ctx', text: line.startsWith(' ') ? line.slice(1) : line })
+  }
+  return hunks
+}
+
+/** 未跟踪文件没有 git diff 输出：读取文件内容，整篇作为新增行返回 */
+async function readUntrackedDiff(workspacePath: string, relPath: string): Promise<GitFileDiff> {
+  const root = fs.realpathSync(workspacePath)
+  const target = path.resolve(root, relPath)
+  if (!isPathInside(root, target)) throw new Error('无效的文件路径')
+  let stat: fs.Stats
+  try {
+    stat = await fs.promises.stat(target)
+  } catch {
+    throw new Error(`文件不存在：${relPath}`)
+  }
+  const base: GitFileDiff = {
+    path: relPath,
+    staged: false,
+    status: 'untracked',
+    binary: false,
+    hunks: []
+  }
+  if (!stat.isFile()) return { ...base, note: '不是普通文件，无法显示差异' }
+  if (stat.size === 0) return { ...base, note: '空文件' }
+
+  const truncated = stat.size > GIT_UNTRACKED_MAX_BYTES
+  const size = Math.min(stat.size, GIT_UNTRACKED_MAX_BYTES)
+  const buffer = Buffer.alloc(size)
+  const handle = await fs.promises.open(target, 'r')
+  try {
+    await handle.read(buffer, 0, size, 0)
+  } finally {
+    await handle.close()
+  }
+  const sample = buffer.subarray(0, Math.min(size, 8192))
+  if (sample.includes(0)) return { ...base, binary: true }
+
+  let lines = buffer
+    .toString('utf8')
+    .replace(/\r\n/g, '\n')
+    .split('\n')
+  if (lines.length > 0 && lines[lines.length - 1] === '') lines.pop()
+  let lineTruncated = false
+  if (lines.length > GIT_UNTRACKED_MAX_LINES) {
+    lines = lines.slice(0, GIT_UNTRACKED_MAX_LINES)
+    lineTruncated = true
+  }
+  if (lines.length === 0) {
+    return { ...base, note: '空文件', truncated: truncated || undefined }
+  }
+  return {
+    ...base,
+    hunks: [
+      {
+        header: `@@ -0,0 +1,${lines.length} @@`,
+        lines: lines.map((line) => ({ kind: 'add' as const, text: line }))
+      }
+    ],
+    truncated: truncated || lineTruncated || undefined
+  }
+}
+
+async function readGitDiff(
+  workspacePath: string,
+  payload: { path: string; staged: boolean; status: GitChangeStatus; origPath?: string }
+): Promise<GitFileDiff> {
+  const relPath = typeof payload?.path === 'string' ? payload.path : ''
+  if (!relPath || relPath.includes('\0')) throw new Error('无效的文件路径')
+  const staged = Boolean(payload?.staged)
+  const status: GitChangeStatus = payload?.status ?? 'modified'
+  if (!staged && status === 'untracked') {
+    return readUntrackedDiff(workspacePath, relPath)
+  }
+
+  const args = ['diff', '--no-color', '--no-ext-diff', '--find-renames', '--unified=3']
+  if (staged) args.push('--cached')
+  args.push('--', relPath)
+  // 重命名时把旧路径一并交给 git，才能识别为 rename 而不是「新增 + 删除」
+  const origPath = typeof payload?.origPath === 'string' ? payload.origPath : ''
+  if (origPath && !origPath.includes('\0') && origPath !== relPath) args.push(origPath)
+
+  let raw: string
+  try {
+    raw = await execGit(workspacePath, args, 20_000)
+  } catch (err) {
+    throw new Error(`读取差异失败：${gitErrorDetail(err, 'git diff 执行失败')}`)
+  }
+
+  const binary = /^Binary files .* differ$/m.test(raw) || raw.includes('GIT binary patch')
+  const truncated = raw.length > GIT_DIFF_MAX_CHARS
+  const hunks = parseUnifiedDiff(truncated ? raw.slice(0, GIT_DIFF_MAX_CHARS) : raw)
+  let note: string | undefined
+  if (!binary && hunks.length === 0) {
+    const from = /^rename from (.+)$/m.exec(raw)?.[1]
+    const to = /^rename to (.+)$/m.exec(raw)?.[1]
+    if (from && to) note = `文件已重命名：${from} → ${to}（无内容改动）`
+    else note = '没有内容差异'
+  }
+  return {
+    path: relPath,
+    staged,
+    status,
+    binary,
+    note,
+    hunks,
+    truncated: truncated || undefined
+  }
+}
+
+function validateGitPathList(paths: unknown): string[] {
+  if (!Array.isArray(paths)) throw new Error('无效的文件列表')
+  const list = paths.filter(
+    (p): p is string => typeof p === 'string' && p.length > 0 && !p.includes('\0')
+  )
+  if (list.length === 0) throw new Error('没有需要处理的文件')
+  return list
+}
+
+async function stageWorkspacePaths(workspacePath: string, paths: unknown): Promise<void> {
+  const list = validateGitPathList(paths)
+  try {
+    await execGit(workspacePath, ['add', '-A', '--', ...list], 30_000)
+  } catch (err) {
+    throw new Error(`暂存失败：${gitErrorDetail(err, 'git add 执行失败')}`)
+  }
+}
+
+async function unstageWorkspacePaths(workspacePath: string, paths: unknown): Promise<void> {
+  const list = validateGitPathList(paths)
+  let hasHead = true
+  try {
+    await execGit(workspacePath, ['rev-parse', '--verify', '--quiet', 'HEAD'], 5000)
+  } catch {
+    hasHead = false
+  }
+  try {
+    if (hasHead) {
+      await execGit(workspacePath, ['reset', '-q', 'HEAD', '--', ...list], 30_000)
+    } else {
+      // 尚无任何提交时不能 reset HEAD，改用 rm --cached
+      await execGit(workspacePath, ['rm', '-r', '--cached', '-q', '--', ...list], 30_000)
+    }
+  } catch (err) {
+    throw new Error(`取消暂存失败：${gitErrorDetail(err, 'git reset 执行失败')}`)
+  }
+}
+
+async function discardWorkspacePaths(workspacePath: string, paths: unknown): Promise<void> {
+  const list = validateGitPathList(paths)
+  const changes = await readGitChanges(workspacePath)
+  if (!changes.isGit) throw new Error('该目录不是 git 仓库')
+
+  const untracked: string[] = []
+  const tracked: string[] = []
+  for (const p of list) {
+    const entry = changes.unstaged.find((c) => c.path === p)
+    if (!entry) continue
+    if (entry.status === 'conflicted') throw new Error('请先解决冲突后再操作')
+    if (entry.status === 'untracked') untracked.push(p)
+    else tracked.push(p)
+  }
+  if (untracked.length === 0 && tracked.length === 0) {
+    throw new Error('这些文件没有可放弃的未暂存改动')
+  }
+
+  if (untracked.length > 0) {
+    const root = fs.realpathSync(workspacePath)
+    for (const relPath of untracked) {
+      const resolved = path.resolve(root, relPath)
+      if (!isPathInside(root, resolved)) throw new Error('无效的文件路径')
+      try {
+        await fs.promises.rm(resolved, { force: true })
+      } catch (err) {
+        throw new Error(`删除文件失败：${(err as Error).message}`)
+      }
+    }
+  }
+  if (tracked.length > 0) {
+    try {
+      await execGit(workspacePath, ['checkout', '--', ...tracked], 20_000)
+    } catch (err) {
+      throw new Error(`放弃更改失败：${gitErrorDetail(err, 'git checkout 执行失败')}`)
+    }
+  }
+}
+
 function getWorkspacePath(workspaceId: string): string {
   const workspace = store.getIndex().workspaces.find((w) => w.id === workspaceId)
   if (!workspace) throw new Error('工作区不存在')
@@ -1328,6 +1634,51 @@ function registerIpc(): void {
       })
     }
   })
+
+  ipcMain.handle('git:changes', ({ }, workspaceId: string): Promise<GitChanges> => {
+    try {
+      return readGitChanges(getWorkspacePath(workspaceId))
+    } catch {
+      return Promise.resolve({ isGit: false, staged: [], unstaged: [] })
+    }
+  })
+
+  ipcMain.handle(
+    'git:diff',
+    (
+      { },
+      payload: {
+        workspaceId: string
+        path: string
+        staged: boolean
+        status: GitChangeStatus
+        origPath?: string
+      }
+    ): Promise<GitFileDiff> => {
+      return readGitDiff(getWorkspacePath(payload.workspaceId), payload)
+    }
+  )
+
+  ipcMain.handle(
+    'git:stage',
+    ({ }, payload: { workspaceId: string; paths: string[] }): Promise<void> => {
+      return stageWorkspacePaths(getWorkspacePath(payload.workspaceId), payload.paths)
+    }
+  )
+
+  ipcMain.handle(
+    'git:unstage',
+    ({ }, payload: { workspaceId: string; paths: string[] }): Promise<void> => {
+      return unstageWorkspacePaths(getWorkspacePath(payload.workspaceId), payload.paths)
+    }
+  )
+
+  ipcMain.handle(
+    'git:discard',
+    ({ }, payload: { workspaceId: string; paths: string[] }): Promise<void> => {
+      return discardWorkspacePaths(getWorkspacePath(payload.workspaceId), payload.paths)
+    }
+  )
 
   ipcMain.handle('git:checkout', ({ }, payload: { workspaceId: string; branch: string }) => {
     return checkoutWorkspaceBranch(getWorkspacePath(payload.workspaceId), payload.branch)

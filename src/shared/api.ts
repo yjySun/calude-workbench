@@ -61,6 +61,24 @@ export interface ElectronApi {
     data: Uint8Array
   ): Promise<{ name: string; path: string; size: number }>
   getGitStatus(workspaceId: string): Promise<import('./types').GitStatus>
+  /** 源代码管理：获取暂存 / 未暂存的改动文件列表 */
+  getGitChanges(workspaceId: string): Promise<import('./types').GitChanges>
+  /** 源代码管理：查看某个文件的 diff */
+  getGitDiff(
+    workspaceId: string,
+    payload: {
+      path: string
+      staged: boolean
+      status: import('./types').GitChangeStatus
+      origPath?: string
+    }
+  ): Promise<import('./types').GitFileDiff>
+  /** 源代码管理：暂存指定文件 */
+  stageGitPaths(workspaceId: string, paths: string[]): Promise<void>
+  /** 源代码管理：取消暂存指定文件 */
+  unstageGitPaths(workspaceId: string, paths: string[]): Promise<void>
+  /** 源代码管理：放弃指定文件的未暂存改动（未跟踪文件会被删除） */
+  discardGitPaths(workspaceId: string, paths: string[]): Promise<void>
   checkoutBranch(workspaceId: string, branch: string): Promise<void>
   commitChanges(workspaceId: string, push: boolean): Promise<import('./types').GitCommitResult>
   setTheme(source: import('./types').ThemeSource): Promise<void>

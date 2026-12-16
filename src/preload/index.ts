@@ -54,6 +54,22 @@ const api: ElectronApi = {
   importPastedFile: (name: string, data: Uint8Array) =>
     ipcRenderer.invoke('files:importPasted', { name, data }),
   getGitStatus: (workspaceId: string) => ipcRenderer.invoke('git:status', workspaceId),
+  getGitChanges: (workspaceId: string) => ipcRenderer.invoke('git:changes', workspaceId),
+  getGitDiff: (
+    workspaceId: string,
+    payload: {
+      path: string
+      staged: boolean
+      status: import('@shared/types').GitChangeStatus
+      origPath?: string
+    }
+  ) => ipcRenderer.invoke('git:diff', { workspaceId, ...payload }),
+  stageGitPaths: (workspaceId: string, paths: string[]) =>
+    ipcRenderer.invoke('git:stage', { workspaceId, paths }),
+  unstageGitPaths: (workspaceId: string, paths: string[]) =>
+    ipcRenderer.invoke('git:unstage', { workspaceId, paths }),
+  discardGitPaths: (workspaceId: string, paths: string[]) =>
+    ipcRenderer.invoke('git:discard', { workspaceId, paths }),
   checkoutBranch: (workspaceId: string, branch: string) =>
     ipcRenderer.invoke('git:checkout', { workspaceId, branch }),
   commitChanges: (workspaceId: string, push: boolean) =>

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { AlertTriangle, Folder, Loader2, Search, Sparkles, SquareTerminal, X } from 'lucide-vue-next'
+import { AlertTriangle, Folder, GitCompareArrows, Loader2, Search, Sparkles, SquareTerminal, X } from 'lucide-vue-next'
 import {
   activeMessages,
   activeRunning,
@@ -10,6 +10,7 @@ import {
   loadWorkspaceFiles,
   openFolder,
   state,
+  toggleSourceControl,
   toggleTerminalPanel
 } from '../store'
 import MessageItem from './MessageItem.vue'
@@ -24,6 +25,17 @@ let stickToBottom = true
 const searchShortcutTitle =
   window.api?.platform === 'darwin' ? '搜索对话内容（⌘F）' : '搜索对话内容（Ctrl+F）'
 const terminalShortcutTitle = '打开/关闭终端（Ctrl + `）'
+const sourceControlShortcutTitle =
+  window.api?.platform === 'darwin'
+    ? '源代码管理：查看未提交的改动（⌘⇧G）'
+    : '源代码管理：查看未提交的改动（Ctrl+Shift+G）'
+
+const gitChangedCount = computed<number>(() => {
+  const id = activeWorkspace.value?.id
+  if (!id) return 0
+  const git = state.git[id]
+  return git?.isGit ? git.changedFiles : 0
+})
 
 const examples = [
   '介绍一下这个项目的结构和主要模块',
@@ -228,6 +240,16 @@ function onGlobalKeydown(e: KeyboardEvent): void {
     e.preventDefault()
     searchOpen.value = true
   } else if (
+    (e.metaKey || e.ctrlKey) &&
+    e.shiftKey &&
+    !e.altKey &&
+    e.key.toLowerCase() === 'g'
+  ) {
+    // 与 VS Code 一致：⌘⇧G / Ctrl+Shift+G 打开源代码管理
+    if (!activeWorkspace.value) return
+    e.preventDefault()
+    toggleSourceControl()
+  } else if (
     e.ctrlKey &&
     !e.metaKey &&
     !e.altKey &&
@@ -288,6 +310,18 @@ function useExample(text: string): void {
       </div>
 
       <div class="header-controls">
+        <button
+          v-if="activeWorkspace"
+          class="header-icon-btn sc-toggle"
+          :class="{ active: state.sourceControlOpen }"
+          :title="sourceControlShortcutTitle"
+          @click="toggleSourceControl"
+        >
+          <GitCompareArrows :size="15" />
+          <span v-if="gitChangedCount > 0" class="sc-badge-count">{{
+            gitChangedCount > 99 ? '99+' : gitChangedCount
+          }}</span>
+        </button>
         <button
           v-if="activeWorkspace"
           class="header-icon-btn"
@@ -495,6 +529,29 @@ function useExample(text: string): void {
 .header-icon-btn.active {
   background: var(--accent-soft);
   color: var(--accent);
+}
+
+.sc-toggle {
+  position: relative;
+}
+
+.sc-badge-count {
+  position: absolute;
+  top: -3px;
+  right: -5px;
+  min-width: 15px;
+  height: 15px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--on-accent);
+  font-size: 9.5px;
+  font-weight: 700;
+  line-height: 15px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  box-shadow: 0 0 0 2px var(--bg-content);
+  pointer-events: none;
 }
 
 .running-pill {

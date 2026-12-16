@@ -128,6 +128,54 @@ export interface GitStatus {
   ahead: number
 }
 
+/** 单个改动文件的状态 */
+export type GitChangeStatus =
+  | 'modified'
+  | 'added'
+  | 'deleted'
+  | 'renamed'
+  | 'untracked'
+  | 'conflicted'
+
+/** 源代码管理面板里的一个改动文件 */
+export interface GitChange {
+  /** 相对工作区根目录的路径（使用 / 分隔） */
+  path: string
+  /** 重命名前的旧路径（status === 'renamed' 时存在） */
+  origPath?: string
+  status: GitChangeStatus
+}
+
+/** 工作区改动列表，按暂存区 / 工作区两组返回 */
+export interface GitChanges {
+  isGit: boolean
+  staged: GitChange[]
+  unstaged: GitChange[]
+}
+
+export interface GitDiffLine {
+  kind: 'add' | 'del' | 'ctx'
+  text: string
+}
+
+export interface GitDiffHunk {
+  /** 形如 @@ -1,3 +1,4 @@ 的分块头 */
+  header: string
+  lines: GitDiffLine[]
+}
+
+/** 单个文件的 diff 内容 */
+export interface GitFileDiff {
+  path: string
+  staged: boolean
+  status: GitChangeStatus
+  binary: boolean
+  /** 无逐行差异时的说明（例如纯重命名、空文件） */
+  note?: string
+  hunks: GitDiffHunk[]
+  truncated?: boolean
+}
+
 /** 一键提交（可选推送）的结果 */
 export interface GitCommitResult {
   /** 新提交的短哈希 */
