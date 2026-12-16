@@ -5,6 +5,7 @@ import Sidebar from './components/Sidebar.vue'
 import ChatView from './components/ChatView.vue'
 import FilePreviewPanel from './components/FilePreviewPanel.vue'
 import SourceControlPanel from './components/SourceControlPanel.vue'
+import GitTimelinePanel from './components/GitTimelinePanel.vue'
 import PermissionDialog from './components/PermissionDialog.vue'
 import ProviderDialog from './components/ProviderDialog.vue'
 import TerminalPanel from './components/TerminalPanel.vue'
@@ -23,6 +24,10 @@ onMounted(() => {
     </main>
     <SourceControlPanel
       v-if="state.sourceControlOpen && activeWorkspace"
+      :workspace-id="activeWorkspace.id"
+    />
+    <GitTimelinePanel
+      v-if="state.gitTimelineOpen && activeWorkspace"
       :workspace-id="activeWorkspace.id"
     />
     <FilePreviewPanel v-if="state.filePreview" />

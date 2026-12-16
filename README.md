@@ -12,6 +12,7 @@
 - **权限确认**：Claude 请求使用 Write / Bash 等工具时弹出确认卡片，可选「允许一次 / 本次会话始终允许 / 拒绝」。
 - **会话控制**：支持选择模型（默认 / Opus / Sonnet / Haiku）、权限模式（标准 / 自动接受编辑 / 计划模式）、中途停止任务。
 - **源代码管理**：无需切到 VS Code，聊天页右上角对比图标（或 `⌘⇧G` / `Ctrl+Shift+G`）即可打开源代码管理面板，像 VS Code 一样分「暂存的更改 / 更改」两组以目录树展示新增、修改、删除、重命名、未跟踪与冲突文件；点击文件查看逐行 diff（新旧行号与增删高亮），支持单文件或整组暂存 / 取消暂存、单文件或一键放弃全部未暂存改动（未跟踪文件会被删除，操作前弹窗确认），面板打开时自动轮询并在对话回合结束后刷新；底部可直接提交全部改动或提交并推送。
+- **Git 时间线**：聊天页右上角时钟图标（或 `⌘⇧H` / `Ctrl+Shift+H`）打开时间线面板，像 VS Code 时间线一样沿提交线查看项目历史：提交信息单行展示、超出省略，鼠标悬停弹出详情卡片（作者、相对时间与完整时间、完整提交信息与正文、改动文件数与增删行统计、分支 / 远程 / 标签标记、短哈希复制、在 GitHub 等远程仓库网页打开）；可切换「当前分支 / 全部分支」，支持按提交信息、作者或哈希筛选；点击提交展开当次改动的文件列表（新增、修改、删除、重命名按状态着色），点击文件查看该次提交中的逐行 diff，支持加载更多历史提交，并在提交、切换分支或对话回合结束后自动刷新。
 - **内置终端**：聊天页右上角终端按钮或 `Ctrl + \`` 在窗口底部打开终端面板，基于 `node-pty` + `xterm.js` 提供真正的伪终端（TTY）：直接在工作区目录执行任意命令并实时查看日志，支持 ANSI 色彩、光标定位与全屏刷新（Turborepo 等交互式 TUI 可正常显示并可用键盘交互）、多标签页、命令历史、尺寸自适应、拖动顶边调整高度 / 双击顶边或点按钮最大化与还原、停止长驻进程、`cd` / `clear` 内建命令，以及一键运行 `package.json` 中的脚本；关闭面板后终端进程与输出仍保留。
 - **语音输入**：输入框支持点击麦克风录音并流式转为文字（边说边实时显示，再点一次结束并确认最终文本；Esc 取消），免 API Key：
   - macOS：基于系统语音识别，首次使用需授权麦克风与语音识别权限；
@@ -102,7 +103,7 @@ src/
       mac.ts       macOS：SpeechHelper.app + FIFO（系统语音）
       win.ts       Windows：渲染层采集 PCM → 分段 VAD → 本地 whisper.cpp
   preload/         通过 contextBridge 暴露受控的 window.api
-  renderer/        Vue 3 界面（Sidebar / ChatView / MessageItem / ToolCard / PermissionDialog / Composer）
+  renderer/        Vue 3 界面（Sidebar / ChatView / MessageItem / ToolCard / PermissionDialog / Composer / SourceControlPanel / GitTimelinePanel）
   shared/          主进程与渲染进程共享的类型定义
   native/          speech-helper：调用 macOS Speech 框架的 Swift 小工具（构建为 SpeechHelper.app）
 scripts/           构建脚本（build-speech-helper.sh 编译 macOS 语音组件；fetch-whisper-win.mjs 准备 Windows 语音资源）

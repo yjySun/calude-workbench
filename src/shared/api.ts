@@ -81,6 +81,25 @@ export interface ElectronApi {
   discardGitPaths(workspaceId: string, paths: string[]): Promise<void>
   checkoutBranch(workspaceId: string, branch: string): Promise<void>
   commitChanges(workspaceId: string, push: boolean): Promise<import('./types').GitCommitResult>
+  /** Git 时间线：分页获取提交历史 */
+  getGitLog(
+    workspaceId: string,
+    options?: import('./types').GitLogOptions
+  ): Promise<import('./types').GitLog>
+  /** Git 时间线：获取某次提交改动的文件列表 */
+  getGitCommitFiles(workspaceId: string, hash: string): Promise<import('./types').GitCommitFiles>
+  /** Git 时间线：获取某次提交的改动统计（文件数 / 新增行 / 删除行） */
+  getGitCommitStats(workspaceId: string, hash: string): Promise<import('./types').GitCommitStats>
+  /** Git 时间线：查看某次提交里某个文件的 diff */
+  getGitCommitDiff(
+    workspaceId: string,
+    payload: {
+      hash: string
+      path: string
+      status: import('./types').GitChangeStatus
+      origPath?: string
+    }
+  ): Promise<import('./types').GitFileDiff>
   setTheme(source: import('./types').ThemeSource): Promise<void>
   notify(payload: { sessionId: string; title: string; body: string }): Promise<void>
   listSkills(workspaceId: string): Promise<SlashCommandInfo[]>

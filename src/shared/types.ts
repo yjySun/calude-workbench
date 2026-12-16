@@ -190,6 +190,71 @@ export interface GitCommitResult {
   files: number
 }
 
+/** Git 时间线：提交上的引用（HEAD、本地分支、远程分支、标签） */
+export interface GitCommitRef {
+  /** 引用名称（已去掉 refs/heads/ 等前缀） */
+  name: string
+  type: 'head' | 'branch' | 'remote' | 'tag'
+}
+
+/** Git 时间线里的一条提交 */
+export interface GitCommit {
+  /** 完整哈希 */
+  hash: string
+  /** 短哈希 */
+  shortHash: string
+  /** 父提交哈希列表（合并提交有多个） */
+  parents: string[]
+  authorName: string
+  authorEmail: string
+  /** 作者时间（毫秒时间戳） */
+  authoredAt: number
+  /** 提交标题（第一行） */
+  subject: string
+  /** 提交正文（去除首尾空行） */
+  body?: string
+  /** 指向该提交的引用 */
+  refs: GitCommitRef[]
+}
+
+export type GitLogScope = 'head' | 'all'
+
+/** Git 时间线：分页提交历史 */
+export interface GitLog {
+  isGit: boolean
+  scope: GitLogScope
+  commits: GitCommit[]
+  /** 是否还有更早的提交可加载 */
+  hasMore: boolean
+  /** 由远程仓库地址转换得到的网页地址（例如 https://github.com/user/repo），无远程时省略 */
+  webUrl?: string
+}
+
+/** 某次提交改动的文件列表 */
+export interface GitCommitFiles {
+  hash: string
+  files: GitChange[]
+}
+
+/** 某次提交的改动统计 */
+export interface GitCommitStats {
+  hash: string
+  /** 改动的文件数量 */
+  files: number
+  /** 新增行数 */
+  insertions: number
+  /** 删除行数 */
+  deletions: number
+}
+
+/** 获取提交历史的选项 */
+export interface GitLogOptions {
+  limit?: number
+  skip?: number
+  /** false：仅当前分支（HEAD）；true：所有分支与标签 */
+  all?: boolean
+}
+
 export interface SessionState extends SessionMeta {
   running: boolean
   error?: string

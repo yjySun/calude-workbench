@@ -30,9 +30,16 @@ import type {
   GitChange,
   GitChanges,
   GitChangeStatus,
+  GitCommit,
+  GitCommitFiles,
+  GitCommitRef,
   GitCommitResult,
+  GitCommitStats,
   GitDiffHunk,
   GitFileDiff,
+  GitLog,
+  GitLogOptions,
+  GitLogScope,
   GitStatus,
   ImageAttachment,
   InitData,
@@ -1078,6 +1085,16 @@ async function readGitDiff(
     throw new Error(`读取差异失败：${gitErrorDetail(err, 'git diff 执行失败')}`)
   }
 
+  return parseGitFileDiff(raw, relPath, staged, status)
+}
+
+/** 将 git diff 原始输出解析为界面使用的逐行差异结构 */
+function parseGitFileDiff(
+  raw: string,
+  relPath: string,
+  staged: boolean,
+  status: GitChangeStatus
+): GitFileDiff {
   const binary = /^Binary files .* differ$/m.test(raw) || raw.includes('GIT binary patch')
   const truncated = raw.length > GIT_DIFF_MAX_CHARS
   const hunks = parseUnifiedDiff(truncated ? raw.slice(0, GIT_DIFF_MAX_CHARS) : raw)
@@ -1097,6 +1114,338 @@ async function readGitDiff(
     hunks,
     truncated: truncated || undefined
   }
+}
+
+const GIT_LOG_PAGE_SIZE = 50
+const GIT_LOG_MAX_PAGE_SIZE = 200
+const GIT_LOG_FIELD_SEP = '\x1f'
+
+function parseGitRefs(raw: string): GitCommitRef[] {
+  const refs: GitCommitRef[] = []
+  const seen = new Set<string>()
+  const push = (name: string, type: GitCommitRef['type']): void => {
+    const trimmed = name.trim()
+    if (!trimmed) return
+    const key = `${type}:${trimmed}`
+    if (seen.has(key)) return
+    seen.add(key)
+    refs.push({ name: trimmed, type })
+  }
+  for (const part of raw.split(',')) {
+    const item = part.trim()
+    if (!item) continue
+    if (item.startsWith('HEAD -> ')) {
+      push(item.slice('HEAD -> '.length).replace(/^refs\/heads\//, ''), 'head')
+    } else if (item === 'HEAD') {
+      push('HEAD', 'head')
+    } else if (item.startsWith('tag: ')) {
+      push(item.slice('tag: '.length).replace(/^refs\/tags\//, ''), 'tag')
+    } else if (item.includes(' -> ')) {
+      // 符号引用（例如 origin/HEAD -> origin/main）不展示
+      continue
+    } else if (item.startsWith('refs/remotes/')) {
+      push(item.slice('refs/remotes/'.length), 'remote')
+    } else if (item.startsWith('refs/heads/')) {
+      push(item.slice('refs/heads/'.length), 'branch')
+    } else if (item.startsWith('refs/tags/')) {
+      push(item.slice('refs/tags/'.length), 'tag')
+    }
+  }
+  const order: Record<GitCommitRef['type'], number> = { head: 0, branch: 1, remote: 2, tag: 3 }
+  return refs.sort((a, b) => order[a.type] - order[b.type])
+}
+
+/** 把 git remote 地址转换为可在浏览器打开的仓库网页地址 */
+function remoteToWebUrl(raw: string): string | undefined {
+  let url = raw.trim()
+  if (!url) return undefined
+  const hasScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(url)
+  if (!hasScheme) {
+    // SCP 风格：git@github.com:user/repo.git
+    const scp = /^(?:[^@/\s]+@)?([^:/\s]+):(.+)$/.exec(url)
+    if (!scp) return undefined
+    url = `https://${scp[1]}/${scp[2]}`
+  } else if (url.startsWith('ssh://') || url.startsWith('git://')) {
+    try {
+      const parsed = new URL(url)
+      url = `https://${parsed.hostname}${parsed.pathname}`
+    } catch {
+      return undefined
+    }
+  } else if (url.startsWith('http://')) {
+    url = `https://${url.slice('http://'.length)}`
+  } else if (!url.startsWith('https://')) {
+    return undefined
+  }
+  url = url.replace(/\.git$/i, '').replace(/\/+$/, '')
+  return /^https:\/\/[^/]+/i.test(url) ? url : undefined
+}
+
+async function readRemoteWebUrl(workspacePath: string): Promise<string | undefined> {
+  const tryRemote = async (name: string): Promise<string | undefined> => {
+    try {
+      const raw = (await execGit(workspacePath, ['remote', 'get-url', name], 5000)).trim()
+      return remoteToWebUrl(raw)
+    } catch {
+      return undefined
+    }
+  }
+  const origin = await tryRemote('origin')
+  if (origin) return origin
+  try {
+    const remotes = (await execGit(workspacePath, ['remote'], 5000))
+      .split('\n')
+      .map((line) => line.trim())
+      .filter(Boolean)
+    for (const name of remotes) {
+      const url = await tryRemote(name)
+      if (url) return url
+    }
+  } catch {
+    // 没有配置远程
+  }
+  return undefined
+}
+
+/** 读取工作区的提交历史（Git 时间线） */
+async function readGitLog(
+  workspacePath: string,
+  options: GitLogOptions = {}
+): Promise<GitLog> {
+  const scope: GitLogScope = options.all ? 'all' : 'head'
+  const empty: GitLog = { isGit: false, scope, commits: [], hasMore: false }
+  if (!fs.existsSync(workspacePath)) return empty
+  try {
+    const inside = (
+      await execGit(workspacePath, ['rev-parse', '--is-inside-work-tree'], 5000)
+    ).trim()
+    if (inside !== 'true') return empty
+  } catch {
+    return empty
+  }
+
+  const limitRaw = Number.isFinite(Number(options.limit)) ? Number(options.limit) : GIT_LOG_PAGE_SIZE
+  const limit = Math.max(1, Math.min(GIT_LOG_MAX_PAGE_SIZE, Math.floor(limitRaw)))
+  const skipRaw = Number.isFinite(Number(options.skip)) ? Number(options.skip) : 0
+  const skip = Math.max(0, Math.floor(skipRaw))
+
+  const args = [
+    'log',
+    '-z',
+    '--decorate=full',
+    `--max-count=${limit + 1}`,
+    `--skip=${skip}`
+  ]
+  if (scope === 'all') {
+    // 所有本地 / 远程分支与标签：合并后等价于全部分支历史，但不包含 refs/stash
+    args.push('--branches', '--remotes', '--tags')
+    // 分离 HEAD 时也要包含当前提交
+    try {
+      await execGit(workspacePath, ['rev-parse', '--verify', '--quiet', 'HEAD'], 5000)
+      args.push('HEAD')
+    } catch {
+      // 尚无提交时忽略
+    }
+  }
+  args.push(
+    `--format=%H${GIT_LOG_FIELD_SEP}%h${GIT_LOG_FIELD_SEP}%P${GIT_LOG_FIELD_SEP}%an${GIT_LOG_FIELD_SEP}%ae${GIT_LOG_FIELD_SEP}%at${GIT_LOG_FIELD_SEP}%D${GIT_LOG_FIELD_SEP}%s${GIT_LOG_FIELD_SEP}%b`
+  )
+
+  const webUrl = await readRemoteWebUrl(workspacePath)
+  let raw: string
+  try {
+    raw = await execGit(workspacePath, args, 20_000)
+  } catch {
+    // 尚无任何提交的仓库 git log 会报错，此时返回空历史
+    return {
+      isGit: true,
+      scope,
+      commits: [],
+      hasMore: false,
+      ...(webUrl ? { webUrl } : {})
+    }
+  }
+
+  const commits: GitCommit[] = []
+  let hasMore = false
+  for (const record of raw.split('\0')) {
+    if (!record) continue
+    const fields = record.replace(/^\n+/, '').split(GIT_LOG_FIELD_SEP)
+    const hash = fields[0]
+    if (!hash) continue
+    if (commits.length >= limit) {
+      hasMore = true
+      break
+    }
+    const body = (fields[8] ?? '').trim()
+    const authoredAt = Number(fields[5]) * 1000
+    commits.push({
+      hash,
+      shortHash: fields[1] ?? hash.slice(0, 7),
+      parents: (fields[2] ?? '').split(/\s+/).filter(Boolean),
+      authorName: fields[3] ?? '',
+      authorEmail: fields[4] ?? '',
+      authoredAt: Number.isFinite(authoredAt) ? authoredAt : 0,
+      subject: fields[7] || '(无提交信息)',
+      ...(body ? { body } : {}),
+      refs: parseGitRefs(fields[6] ?? '')
+    })
+  }
+  return { isGit: true, scope, commits, hasMore, ...(webUrl ? { webUrl } : {}) }
+}
+
+function normalizeGitHash(hash: unknown): string {
+  const value = typeof hash === 'string' ? hash.trim() : ''
+  if (!/^[0-9a-f]{7,40}$/i.test(value)) throw new Error('无效的提交哈希')
+  return value
+}
+
+function hasCommitParent(workspacePath: string, hash: string): Promise<string | null> {
+  return execGit(workspacePath, ['rev-parse', '--verify', '--quiet', `${hash}^`], 5000)
+    .then((out) => out.trim() || null)
+    .catch(() => null)
+}
+
+/** 读取某次提交改动的文件列表（合并提交对比第一个父提交） */
+async function readGitCommitFiles(workspacePath: string, hashInput: unknown): Promise<GitCommitFiles> {
+  const hash = normalizeGitHash(hashInput)
+  const parent = await hasCommitParent(workspacePath, hash)
+  let raw: string
+  try {
+    raw = parent
+      ? await execGit(
+          workspacePath,
+          ['diff', '--name-status', '-M', '-z', parent, hash],
+          20_000
+        )
+      : await execGit(
+          workspacePath,
+          ['diff-tree', '--root', '--no-commit-id', '--name-status', '-r', '-M', '-z', hash],
+          20_000
+        )
+  } catch (err) {
+    throw new Error(`读取提交改动失败：${gitErrorDetail(err, 'git diff 执行失败')}`)
+  }
+
+  const files: GitChange[] = []
+  const tokens = raw.split('\0')
+  for (let i = 0; i < tokens.length; i++) {
+    const statusToken = tokens[i]
+    if (!statusToken) continue
+    const code = statusToken[0]
+    const status = mapGitStatusCode(code)
+    if (!status) continue
+    if (code === 'R' || code === 'C') {
+      const origPath = tokens[i + 1]
+      const newPath = tokens[i + 2]
+      if (!origPath || !newPath) break
+      i += 2
+      files.push(
+        code === 'R'
+          ? { path: newPath, origPath, status: 'renamed' }
+          : { path: newPath, status: 'added' }
+      )
+    } else {
+      const filePath = tokens[i + 1]
+      if (!filePath) break
+      i += 1
+      files.push({ path: filePath, status })
+    }
+  }
+  return { hash, files }
+}
+
+/** 读取某次提交的改动统计（文件数、新增行、删除行），合并提交对比第一个父提交 */
+async function readGitCommitStats(
+  workspacePath: string,
+  hashInput: unknown
+): Promise<GitCommitStats> {
+  const hash = normalizeGitHash(hashInput)
+  const parent = await hasCommitParent(workspacePath, hash)
+  let raw: string
+  try {
+    raw = parent
+      ? await execGit(workspacePath, ['diff', '--numstat', '-z', '-M', parent, hash], 20_000)
+      : await execGit(
+          workspacePath,
+          ['diff-tree', '--root', '--no-commit-id', '--numstat', '-r', '-M', '-z', hash],
+          20_000
+        )
+  } catch (err) {
+    throw new Error(`读取提交统计失败：${gitErrorDetail(err, 'git diff 执行失败')}`)
+  }
+
+  let files = 0
+  let insertions = 0
+  let deletions = 0
+  const tokens = raw.split('\0')
+  for (let i = 0; i < tokens.length; i++) {
+    const token = tokens[i]
+    if (!token) continue
+    const parts = token.split('\t')
+    if (parts.length < 3) continue
+    files += 1
+    const add = Number(parts[0])
+    const del = Number(parts[1])
+    if (Number.isFinite(add)) insertions += add
+    if (Number.isFinite(del)) deletions += del
+    // 重命名 / 复制：`新增\t删除\t\0旧路径\0新路径\0`，跳过后续两个路径字段
+    if (parts[2] === '') i += 2
+  }
+  return { hash, files, insertions, deletions }
+}
+
+/** 查看某次提交里某个文件的 diff（合并提交对比第一个父提交） */
+async function readGitCommitDiff(
+  workspacePath: string,
+  payload: { hash: unknown; path: unknown; status?: GitChangeStatus; origPath?: unknown }
+): Promise<GitFileDiff> {
+  const hash = normalizeGitHash(payload?.hash)
+  const relPath = typeof payload?.path === 'string' ? payload.path : ''
+  if (!relPath || relPath.includes('\0')) throw new Error('无效的文件路径')
+  const status: GitChangeStatus = payload?.status ?? 'modified'
+  const origPath = typeof payload?.origPath === 'string' ? payload.origPath : ''
+  const paths = [relPath]
+  if (origPath && !origPath.includes('\0') && origPath !== relPath) paths.push(origPath)
+
+  const parent = await hasCommitParent(workspacePath, hash)
+  let raw: string
+  try {
+    raw = parent
+      ? await execGit(
+          workspacePath,
+          [
+            'diff',
+            '--no-color',
+            '--no-ext-diff',
+            '--find-renames',
+            '--unified=3',
+            parent,
+            hash,
+            '--',
+            ...paths
+          ],
+          20_000
+        )
+      : await execGit(
+          workspacePath,
+          [
+            'show',
+            '--no-color',
+            '--no-ext-diff',
+            '--find-renames',
+            '--unified=3',
+            '--format=',
+            hash,
+            '--',
+            ...paths
+          ],
+          20_000
+        )
+  } catch (err) {
+    throw new Error(`读取差异失败：${gitErrorDetail(err, 'git diff 执行失败')}`)
+  }
+  return parseGitFileDiff(raw, relPath, false, status)
 }
 
 function validateGitPathList(paths: unknown): string[] {
@@ -1706,6 +2055,51 @@ function registerIpc(): void {
     'git:commit',
     ({ }, payload: { workspaceId: string; push?: boolean }): Promise<GitCommitResult> => {
       return commitWorkspace(getWorkspacePath(payload.workspaceId), Boolean(payload.push))
+    }
+  )
+
+  ipcMain.handle(
+    'git:log',
+    (
+      { },
+      payload: { workspaceId: string; limit?: number; skip?: number; all?: boolean }
+    ): Promise<GitLog> => {
+      const scope: GitLogScope = payload?.all ? 'all' : 'head'
+      try {
+        return readGitLog(getWorkspacePath(payload.workspaceId), payload)
+      } catch {
+        return Promise.resolve({ isGit: false, scope, commits: [], hasMore: false })
+      }
+    }
+  )
+
+  ipcMain.handle(
+    'git:commitFiles',
+    ({ }, payload: { workspaceId: string; hash: string }): Promise<GitCommitFiles> => {
+      return readGitCommitFiles(getWorkspacePath(payload.workspaceId), payload.hash)
+    }
+  )
+
+  ipcMain.handle(
+    'git:commitStats',
+    ({ }, payload: { workspaceId: string; hash: string }): Promise<GitCommitStats> => {
+      return readGitCommitStats(getWorkspacePath(payload.workspaceId), payload.hash)
+    }
+  )
+
+  ipcMain.handle(
+    'git:commitDiff',
+    (
+      { },
+      payload: {
+        workspaceId: string
+        hash: string
+        path: string
+        status: GitChangeStatus
+        origPath?: string
+      }
+    ): Promise<GitFileDiff> => {
+      return readGitCommitDiff(getWorkspacePath(payload.workspaceId), payload)
     }
   )
 

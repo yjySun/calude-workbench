@@ -8,6 +8,8 @@ import type {
   FilePreview,
   GitChange,
   GitChanges,
+  GitLog,
+  GitLogScope,
   GitStatus,
   ImageAttachment,
   ModelOption,
@@ -84,6 +86,11 @@ interface AppState {
   gitChanges: Record<string, GitChanges>
   gitChangesLoading: Record<string, boolean>
   sourceControlOpen: boolean
+  /** Git 时间线面板 */
+  gitTimelineOpen: boolean
+  gitLog: Record<string, GitLog>
+  gitLogLoading: Record<string, boolean>
+  gitLogMoreLoading: Record<string, boolean>
   /** 侧边栏文件预览面板 */
   filePreview: FilePreviewView | null
   /** 内置终端面板 */
@@ -135,6 +142,10 @@ export const state = reactive<AppState>({
   gitChanges: {},
   gitChangesLoading: {},
   sourceControlOpen: false,
+  gitTimelineOpen: false,
+  gitLog: {},
+  gitLogLoading: {},
+  gitLogMoreLoading: {},
   filePreview: null,
   terminalOpen: false,
   terminalMaximized: false,
@@ -386,6 +397,7 @@ function registerEvents(): void {
       if (wsId) {
         void loadGitStatus(wsId, true)
         if (state.gitChanges[wsId] || state.sourceControlOpen) void loadGitChanges(wsId, true)
+        refreshGitLogIfVisible(wsId)
       }
       if (isViewingSession(patch.sessionId)) {
         delete state.unread[patch.sessionId]
@@ -415,6 +427,11 @@ function registerEvents(): void {
     delete state.gitLoading[workspaceId]
     delete state.gitChanges[workspaceId]
     delete state.gitChangesLoading[workspaceId]
+    delete state.gitLog[workspaceId]
+    delete state.gitLogLoading[workspaceId]
+    delete state.gitLogMoreLoading[workspaceId]
+    gitLogPending.delete(workspaceId)
+    gitLogSeq.delete(workspaceId)
     for (const id of sessionIds) {
       delete state.sessions[id]
       delete state.messages[id]
@@ -803,6 +820,7 @@ export async function openFilePreview(
 ): Promise<void> {
   if (!workspaceId || !filePath) return
   state.sourceControlOpen = false
+  state.gitTimelineOpen = false
   const seq = ++previewSeq
   const prev = state.filePreview
   const keepData = prev && prev.workspaceId === workspaceId && prev.path === filePath ? prev.data : null
@@ -889,6 +907,7 @@ export async function checkoutBranch(workspaceId: string, branch: string): Promi
     if (state.gitChanges[workspaceId] || state.sourceControlOpen) {
       void loadGitChanges(workspaceId, true)
     }
+    refreshGitLogIfVisible(workspaceId)
     showToast(`已切换到分支 ${branch}`)
     return true
   } catch (err) {
@@ -915,6 +934,7 @@ export async function commitWorkspaceChanges(workspaceId: string, push: boolean)
     if (state.gitChanges[workspaceId] || state.sourceControlOpen) {
       void loadGitChanges(workspaceId, true)
     }
+    refreshGitLogIfVisible(workspaceId)
   }
 }
 
@@ -928,12 +948,115 @@ export function setSourceControlOpen(open: boolean): void {
   if (state.sourceControlOpen === open) return
   state.sourceControlOpen = open
   if (!open) return
+  state.gitTimelineOpen = false
   if (state.filePreview) closeFilePreview()
   const workspaceId = activeWorkspace.value?.id
   if (workspaceId) {
     void loadGitChanges(workspaceId, true)
     void loadGitStatus(workspaceId, true)
   }
+}
+
+// ---- Git 时间线 ----
+
+const GIT_LOG_PAGE_SIZE = 50
+const GIT_LOG_MAX_REFRESH = 200
+const gitLogPending = new Map<string, { all?: boolean }>()
+const gitLogSeq = new Map<string, number>()
+
+export function toggleGitTimeline(): void {
+  setGitTimelineOpen(!state.gitTimelineOpen)
+}
+
+export function setGitTimelineOpen(open: boolean): void {
+  if (state.gitTimelineOpen === open) return
+  state.gitTimelineOpen = open
+  if (!open) return
+  state.sourceControlOpen = false
+  if (state.filePreview) closeFilePreview()
+}
+
+/** 时间线面板打开且正展示该工作区时，刷新提交历史（提交 / 切分支 / 回合结束后调用） */
+function refreshGitLogIfVisible(workspaceId: string): void {
+  if (!workspaceId) return
+  if (!state.gitTimelineOpen) return
+  if (activeWorkspace.value?.id !== workspaceId) return
+  void loadGitLog(workspaceId, { force: true })
+}
+
+export async function loadGitLog(
+  workspaceId: string,
+  options: { force?: boolean; more?: boolean; all?: boolean } = {}
+): Promise<void> {
+  if (!workspaceId) return
+  const prev = state.gitLog[workspaceId]
+  const scope: GitLogScope =
+    options.all === undefined ? (prev?.scope === 'all' ? 'all' : 'head') : options.all ? 'all' : 'head'
+
+  if (options.more) {
+    if (!prev || prev.scope !== scope || !prev.hasMore) return
+    if (state.gitLogMoreLoading[workspaceId] || state.gitLogLoading[workspaceId]) return
+    state.gitLogMoreLoading[workspaceId] = true
+    try {
+      const next = await window.api.getGitLog(workspaceId, {
+        limit: GIT_LOG_PAGE_SIZE,
+        skip: prev.commits.length,
+        all: scope === 'all'
+      })
+      const cur = state.gitLog[workspaceId]
+      if (cur && cur.scope === scope) {
+        const seen = new Set(cur.commits.map((c) => c.hash))
+        state.gitLog[workspaceId] = {
+          ...next,
+          // 分页期间出现新提交时，跳过已经展示过的条目
+          commits: [...cur.commits, ...next.commits.filter((c) => !seen.has(c.hash))]
+        }
+      }
+    } catch (err) {
+      console.warn('[git] 加载更多提交失败', err)
+    } finally {
+      state.gitLogMoreLoading[workspaceId] = false
+      runPendingGitLog(workspaceId)
+    }
+    return
+  }
+
+  if (state.gitLogLoading[workspaceId] || state.gitLogMoreLoading[workspaceId]) {
+    if (options.force) gitLogPending.set(workspaceId, { all: options.all })
+    return
+  }
+  if (!options.force && prev && prev.scope === scope) return
+
+  const seq = (gitLogSeq.get(workspaceId) ?? 0) + 1
+  gitLogSeq.set(workspaceId, seq)
+  state.gitLogLoading[workspaceId] = true
+  try {
+    const sameScope = Boolean(prev && prev.scope === scope)
+    // 刷新时保留已「加载更多」的范围，避免列表回缩
+    const limit = sameScope
+      ? Math.min(GIT_LOG_MAX_REFRESH, Math.max(GIT_LOG_PAGE_SIZE, prev?.commits.length ?? 0))
+      : GIT_LOG_PAGE_SIZE
+    const log = await window.api.getGitLog(workspaceId, {
+      limit,
+      skip: 0,
+      all: scope === 'all'
+    })
+    if (gitLogSeq.get(workspaceId) !== seq) return
+    state.gitLog[workspaceId] = log
+  } catch (err) {
+    console.warn('[git] 读取提交历史失败', err)
+  } finally {
+    state.gitLogLoading[workspaceId] = false
+    if (gitLogSeq.get(workspaceId) === seq) runPendingGitLog(workspaceId)
+  }
+}
+
+function runPendingGitLog(workspaceId: string): void {
+  const pending = gitLogPending.get(workspaceId)
+  if (!pending) return
+  gitLogPending.delete(workspaceId)
+  if (state.gitLogLoading[workspaceId] || state.gitLogMoreLoading[workspaceId]) return
+  void loadGitLog(workspaceId, { force: true, all: pending.all })
 }
 
 /** 拉取工作区的暂存 / 未暂存改动列表 */

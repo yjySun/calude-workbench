@@ -74,6 +74,21 @@ const api: ElectronApi = {
     ipcRenderer.invoke('git:checkout', { workspaceId, branch }),
   commitChanges: (workspaceId: string, push: boolean) =>
     ipcRenderer.invoke('git:commit', { workspaceId, push }),
+  getGitLog: (workspaceId: string, options?: import('@shared/types').GitLogOptions) =>
+    ipcRenderer.invoke('git:log', { workspaceId, ...options }),
+  getGitCommitFiles: (workspaceId: string, hash: string) =>
+    ipcRenderer.invoke('git:commitFiles', { workspaceId, hash }),
+  getGitCommitStats: (workspaceId: string, hash: string) =>
+    ipcRenderer.invoke('git:commitStats', { workspaceId, hash }),
+  getGitCommitDiff: (
+    workspaceId: string,
+    payload: {
+      hash: string
+      path: string
+      status: import('@shared/types').GitChangeStatus
+      origPath?: string
+    }
+  ) => ipcRenderer.invoke('git:commitDiff', { workspaceId, ...payload }),
   setTheme: (source: import('@shared/types').ThemeSource) =>
     ipcRenderer.invoke('app:setTheme', source),
   notify: (payload: { sessionId: string; title: string; body: string }) =>

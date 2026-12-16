@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { AlertTriangle, Folder, GitCompareArrows, Loader2, Search, Sparkles, SquareTerminal, X } from 'lucide-vue-next'
+import { AlertTriangle, Folder, GitCompareArrows, History, Loader2, Search, Sparkles, SquareTerminal, X } from 'lucide-vue-next'
 import {
   activeMessages,
   activeRunning,
@@ -10,6 +10,7 @@ import {
   loadWorkspaceFiles,
   openFolder,
   state,
+  toggleGitTimeline,
   toggleSourceControl,
   toggleTerminalPanel
 } from '../store'
@@ -29,6 +30,10 @@ const sourceControlShortcutTitle =
   window.api?.platform === 'darwin'
     ? '源代码管理：查看未提交的改动（⌘⇧G）'
     : '源代码管理：查看未提交的改动（Ctrl+Shift+G）'
+const gitTimelineShortcutTitle =
+  window.api?.platform === 'darwin'
+    ? 'Git 时间线：查看提交历史（⌘⇧H）'
+    : 'Git 时间线：查看提交历史（Ctrl+Shift+H）'
 
 const gitChangedCount = computed<number>(() => {
   const id = activeWorkspace.value?.id
@@ -250,6 +255,16 @@ function onGlobalKeydown(e: KeyboardEvent): void {
     e.preventDefault()
     toggleSourceControl()
   } else if (
+    (e.metaKey || e.ctrlKey) &&
+    e.shiftKey &&
+    !e.altKey &&
+    e.key.toLowerCase() === 'h'
+  ) {
+    // ⌘⇧H / Ctrl+Shift+H 打开 Git 时间线
+    if (!activeWorkspace.value) return
+    e.preventDefault()
+    toggleGitTimeline()
+  } else if (
     e.ctrlKey &&
     !e.metaKey &&
     !e.altKey &&
@@ -321,6 +336,15 @@ function useExample(text: string): void {
           <span v-if="gitChangedCount > 0" class="sc-badge-count">{{
             gitChangedCount > 99 ? '99+' : gitChangedCount
           }}</span>
+        </button>
+        <button
+          v-if="activeWorkspace"
+          class="header-icon-btn"
+          :class="{ active: state.gitTimelineOpen }"
+          :title="gitTimelineShortcutTitle"
+          @click="toggleGitTimeline"
+        >
+          <History :size="15" />
         </button>
         <button
           v-if="activeWorkspace"
