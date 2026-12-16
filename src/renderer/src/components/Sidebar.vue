@@ -7,6 +7,7 @@ import {
   BellOff,
   ChevronDown,
   ChevronRight,
+  Copy,
   Folder,
   FolderOpen,
   Loader2,
@@ -54,7 +55,7 @@ type ContextMenuState =
   | { kind: 'sessions'; sessionIds: string[]; x: number; y: number }
 const contextMenu = ref<ContextMenuState | null>(null)
 const CONTEXT_MENU_WIDTH = 168
-const CONTEXT_MENU_HEIGHT = 76
+const CONTEXT_MENU_HEIGHT = 100
 
 const selectedSessionIds = ref<Set<string>>(new Set())
 const selectionAnchorId = ref<string | null>(null)
@@ -355,6 +356,18 @@ function onContextRemoveWorkspace(): void {
   const ws = contextWorkspace()
   closeContextMenu()
   if (ws) void onRemoveWorkspace(ws)
+}
+
+async function onContextCopyPath(): Promise<void> {
+  const ws = contextWorkspace()
+  closeContextMenu()
+  if (!ws) return
+  try {
+    await window.api.copyText(ws.path)
+    showToast(`已复制项目全路径：${ws.path}`)
+  } catch {
+    showToast('复制失败')
+  }
 }
 
 async function onDeleteSession(sessionId: string, title: string): Promise<void> {
@@ -990,6 +1003,10 @@ function onSessionDrop(e: DragEvent, session: SessionState): void {
         <button class="context-item" @click="onContextOpenFolder">
           <FolderOpen :size="13" :stroke-width="1.8" />
           <span>打开所在文件夹</span>
+        </button>
+        <button class="context-item" @click="onContextCopyPath">
+          <Copy :size="13" :stroke-width="1.8" />
+          <span>复制项目全路径</span>
         </button>
         <button class="context-item danger" @click="onContextRemoveWorkspace">
           <Trash2 :size="13" :stroke-width="1.8" />
