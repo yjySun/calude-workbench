@@ -73,6 +73,8 @@ const api: ElectronApi = {
     ipcRenderer.invoke('terminal:run', { terminalId, command }),
   sendTerminalInput: (terminalId: string, data: string) =>
     ipcRenderer.invoke('terminal:input', { terminalId, data }),
+  resizeTerminal: (terminalId: string, cols: number, rows: number) =>
+    ipcRenderer.invoke('terminal:resize', { terminalId, cols, rows }),
   stopTerminal: (terminalId: string) => ipcRenderer.invoke('terminal:stop', terminalId),
   closeTerminal: (terminalId: string) => ipcRenderer.invoke('terminal:close', terminalId),
   clearTerminal: (terminalId: string) => ipcRenderer.invoke('terminal:clear', terminalId),

@@ -74,6 +74,7 @@ export interface ElectronApi {
   createTerminal(workspaceId: string): Promise<TerminalState>
   runTerminalCommand(terminalId: string, command: string): Promise<void>
   sendTerminalInput(terminalId: string, data: string): Promise<void>
+  resizeTerminal(terminalId: string, cols: number, rows: number): Promise<void>
   stopTerminal(terminalId: string): Promise<void>
   closeTerminal(terminalId: string): Promise<void>
   clearTerminal(terminalId: string): Promise<void>

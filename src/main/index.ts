@@ -1401,6 +1401,13 @@ function registerIpc(): void {
     terminals.input(payload.terminalId, typeof payload.data === 'string' ? payload.data : '')
   })
 
+  ipcMain.handle(
+    'terminal:resize',
+    ({ }, payload: { terminalId: string; cols: number; rows: number }) => {
+      terminals.resize(payload.terminalId, Number(payload.cols), Number(payload.rows))
+    }
+  )
+
   ipcMain.handle('terminal:stop', ({ }, terminalId: string) => {
     terminals.stop(terminalId)
   })

@@ -4,9 +4,12 @@ const terminalHistory = new Map<string, string[]>()
 </script>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
-import { Eraser, Loader2, Play, Plus, Square, SquareTerminal, X } from 'lucide-vue-next'
-import type { TerminalScript } from '@shared/types'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { Eraser, Loader2, Maximize2, Minimize2, Play, Plus, Square, SquareTerminal, X } from 'lucide-vue-next'
+import { Terminal, type ITheme } from '@xterm/xterm'
+import { FitAddon } from '@xterm/addon-fit'
+import '@xterm/xterm/css/xterm.css'
+import type { TerminalChunk, TerminalScript } from '@shared/types'
 import type { TerminalTabView } from '../store'
 import {
   activeWorkspace,
@@ -17,12 +20,13 @@ import {
   runTerminalCommand,
   sendTerminalInput,
   setTerminalHeight,
+  setTerminalMaximized,
   setTerminalOpen,
   showToast,
   state,
-  stopTerminal
+  stopTerminal,
+  toggleTerminalMaximized
 } from '../store'
-import AnsiText from './AnsiText.vue'
 
 const workspace = activeWorkspace
 const workspaceId = computed(() => workspace.value?.id ?? '')
@@ -72,33 +76,14 @@ function tabTitle(tab: TerminalTabView, index: number): string {
   return tabs.value.length > 1 ? `终端 ${index + 1}` : '终端'
 }
 
-// ---- 输出滚动 ----
-const bodyRef = ref<HTMLDivElement | null>(null)
-let stickToBottom = true
+const placeholder = computed(() =>
+  activeTab.value?.running
+    ? '可直接在终端中交互，或在此输入发送到进程（Enter 发送，Ctrl+C 停止）'
+    : '输入命令后回车执行，例如 pnpm dev'
+)
 
-function scrollToBottom(): void {
-  const el = bodyRef.value
-  if (el) el.scrollTop = el.scrollHeight
-}
-
-function onBodyScroll(): void {
-  const el = bodyRef.value
-  if (!el) return
-  stickToBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 48
-}
-
-const activityKey = computed(() => {
-  const tab = activeTab.value
-  if (!tab) return '0'
-  const last = tab.chunks[tab.chunks.length - 1]
-  return `${tab.id}:${tab.chunks.length}:${last?.text.length ?? 0}`
-})
-
-watch(activityKey, () => {
-  if (stickToBottom) void nextTick(scrollToBottom)
-})
-
-// ---- 输入、命令历史与执行 ----
+// ---- 输入、命令历史与底部输入栏 ----
+const panelRef = ref<HTMLElement | null>(null)
 const inputRef = ref<HTMLInputElement | null>(null)
 const inputText = ref('')
 const historyIndex = ref(-1)
@@ -108,37 +93,32 @@ function focusInput(): void {
   void nextTick(() => inputRef.value?.focus())
 }
 
-function onBodyClick(): void {
-  const selection = window.getSelection()
-  if (selection && selection.toString().length > 0) return
-  focusInput()
+function panelHasFocus(): boolean {
+  const el = document.activeElement
+  return Boolean(el && panelRef.value?.contains(el))
 }
 
-watch(
-  activeTerminalId,
-  () => {
-    stickToBottom = true
-    historyIndex.value = -1
-    inputText.value = ''
-    void nextTick(() => {
-      scrollToBottom()
-      focusInput()
-    })
-  },
-  { immediate: true }
-)
+function activeTabHasFocus(): boolean {
+  const el = document.activeElement
+  const id = activeTerminalId.value
+  const inst = id ? instances.get(id) : null
+  return Boolean(el && inst && inst.host.contains(el))
+}
 
-watch(
-  workspaceId,
-  (id) => {
-    if (!id) return
-    stickToBottom = true
-    historyIndex.value = -1
-    inputText.value = ''
-    void ensureTerminal(id)
-  },
-  { immediate: true }
-)
+function focusActiveTerminal(): void {
+  const id = activeTerminalId.value
+  if (!id) return
+  instances.get(id)?.term.focus()
+}
+
+function focusAfterRun(tabId: string): void {
+  const tab = state.terminals[tabId]
+  if (tab?.running) {
+    void nextTick(() => instances.get(tabId)?.term.focus())
+  } else {
+    focusInput()
+  }
+}
 
 function pushHistory(tabId: string, command: string): void {
   const list = terminalHistory.get(tabId) ?? []
@@ -184,7 +164,7 @@ async function submit(): Promise<void> {
     historyIndex.value = -1
     const ok = await sendTerminalInput(tab.id, `${text}\n`)
     if (!ok) inputText.value = text
-    focusInput()
+    focusAfterRun(tab.id)
     return
   }
   const command = text.trim()
@@ -194,8 +174,12 @@ async function submit(): Promise<void> {
   draftBeforeHistory = ''
   inputText.value = ''
   const ok = await runTerminalCommand(tab.id, command)
-  if (!ok) inputText.value = text
-  focusInput()
+  if (!ok) {
+    inputText.value = text
+    focusInput()
+    return
+  }
+  focusAfterRun(tab.id)
 }
 
 function onInputKeydown(e: KeyboardEvent): void {
@@ -240,8 +224,13 @@ function onInputKeydown(e: KeyboardEvent): void {
 function selectTab(id: string): void {
   const ws = workspaceId.value
   if (!ws) return
+  if (state.activeTerminalByWorkspace[ws] === id) {
+    const tab = state.terminals[id]
+    if (tab?.running) focusActiveTerminal()
+    else focusInput()
+    return
+  }
   state.activeTerminalByWorkspace[ws] = id
-  focusInput()
 }
 
 async function newTab(): Promise<void> {
@@ -275,29 +264,302 @@ async function runScript(script: TerminalScript): Promise<void> {
   pushHistory(tab.id, script.command)
   historyIndex.value = -1
   inputText.value = ''
-  await runTerminalCommand(tab.id, script.command)
-  focusInput()
+  const ok = await runTerminalCommand(tab.id, script.command)
+  if (ok) focusAfterRun(tab.id)
 }
 
 function closePanel(): void {
   setTerminalOpen(false)
 }
 
+function onBodyClick(): void {
+  const tab = activeTab.value
+  if (!tab) return
+  // 命令运行时让 xterm 自己处理点击、选区与键盘交互
+  if (tab.running) return
+  const id = activeTerminalId.value
+  const inst = id ? instances.get(id) : null
+  if (inst?.term.hasSelection()) return
+  const selection = window.getSelection()?.toString() ?? ''
+  if (selection.length > 0) return
+  focusInput()
+}
+
+// ---- xterm.js 实例管理 ----
+interface XtermInstance {
+  term: Terminal
+  fit: FitAddon
+  host: HTMLElement
+  lastChunkId: number
+  resizeObserver?: ResizeObserver
+  resizeTimer?: ReturnType<typeof setTimeout>
+  fitRaf?: number
+  disposers: Array<() => void>
+}
+
+const hostEls = new Map<string, HTMLElement>()
+const hostRefSetters = new Map<string, (el: unknown) => void>()
+const instances = new Map<string, XtermInstance>()
+
+const showEmptyOverlay = computed(() => {
+  const tab = activeTab.value
+  return !tab || tab.chunks.length === 0
+})
+
+function cssVar(name: string, fallback: string): string {
+  const value = getComputedStyle(document.documentElement).getPropertyValue(name).trim()
+  return value || fallback
+}
+
+function buildXtermTheme(): ITheme {
+  return {
+    background: cssVar('--term-bg', '#161514'),
+    foreground: cssVar('--term-fg', '#e6e2da'),
+    cursor: cssVar('--accent', '#d97757'),
+    cursorAccent: cssVar('--term-bg', '#161514'),
+    selectionBackground: cssVar('--accent-border', 'rgba(217, 119, 87, 0.35)'),
+    selectionInactiveBackground: cssVar('--accent-soft', 'rgba(217, 119, 87, 0.14)'),
+    black: cssVar('--ansi-black', '#3b3936'),
+    red: cssVar('--ansi-red', '#e06c5f'),
+    green: cssVar('--ansi-green', '#7dc78f'),
+    yellow: cssVar('--ansi-yellow', '#d9b45a'),
+    blue: cssVar('--ansi-blue', '#6fa8e8'),
+    magenta: cssVar('--ansi-magenta', '#c58ae0'),
+    cyan: cssVar('--ansi-cyan', '#5fc8c8'),
+    white: cssVar('--ansi-white', '#c9c4bb'),
+    brightBlack: cssVar('--ansi-bright-black', '#7a756d'),
+    brightRed: cssVar('--ansi-bright-red', '#f08578'),
+    brightGreen: cssVar('--ansi-bright-green', '#96d8a5'),
+    brightYellow: cssVar('--ansi-bright-yellow', '#e8c874'),
+    brightBlue: cssVar('--ansi-bright-blue', '#8bbcf2'),
+    brightMagenta: cssVar('--ansi-bright-magenta', '#d6a4ec'),
+    brightCyan: cssVar('--ansi-bright-cyan', '#7fdada'),
+    brightWhite: cssVar('--ansi-bright-white', '#f2eee6')
+  }
+}
+
+function accentEscape(): string {
+  const raw = cssVar('--accent', '#d97757').trim()
+  const hex = /^#([0-9a-fA-F]{6})$/.exec(raw)
+  if (hex) {
+    const value = parseInt(hex[1], 16)
+    return `\x1b[38;2;${(value >> 16) & 255};${(value >> 8) & 255};${value & 255}m`
+  }
+  return '\x1b[1m'
+}
+
+function writeChunk(inst: XtermInstance, chunk: TerminalChunk, first: boolean): void {
+  if (chunk.kind === 'command') {
+    inst.term.write(`${first ? '' : '\r\n'}${accentEscape()}❯ ${chunk.text}\x1b[0m\r\n`)
+  } else if (chunk.kind === 'system') {
+    inst.term.write(`${first ? '' : '\r\n'}\x1b[2m${chunk.text}\x1b[0m\r\n`)
+  } else if (chunk.kind === 'stdin') {
+    inst.term.write(`\x1b[2m› ${chunk.text}\x1b[0m\r\n`)
+  } else {
+    inst.term.write(chunk.text)
+  }
+}
+
+function syncChunks(id: string): void {
+  const inst = instances.get(id)
+  const tab = state.terminals[id]
+  if (!inst || !tab) return
+  if (tab.chunks.length === 0) {
+    if (inst.lastChunkId !== 0) {
+      inst.term.reset()
+      inst.lastChunkId = 0
+    }
+    return
+  }
+  const hadOutput = inst.lastChunkId !== 0
+  const buffer = inst.term.buffer.active
+  const stickToBottom = !hadOutput || buffer.viewportY >= buffer.baseY
+  let wrote = false
+  for (const chunk of tab.chunks) {
+    if (chunk.id <= inst.lastChunkId) continue
+    writeChunk(inst, chunk, inst.lastChunkId === 0)
+    inst.lastChunkId = chunk.id
+    wrote = true
+  }
+  if (wrote && stickToBottom) {
+    inst.term.write('', () => {
+      try {
+        inst.term.scrollToBottom()
+      } catch {
+        // 实例可能已销毁
+      }
+    })
+  }
+}
+
+function onTerminalData(id: string, data: string): void {
+  const tab = state.terminals[id]
+  if (!tab?.running) return
+  void window.api.sendTerminalInput(id, data).catch(() => {})
+}
+
+function onXtermKey(inst: XtermInstance, event: KeyboardEvent): boolean {
+  if (event.type !== 'keydown') return true
+  const isMac = window.api?.platform === 'darwin'
+  const lower = event.key.toLowerCase()
+  const isCopy =
+    (isMac && event.metaKey && !event.ctrlKey && !event.altKey) ||
+    (!isMac && event.ctrlKey && !event.altKey)
+  if (isCopy && lower === 'c') {
+    if (inst.term.hasSelection()) {
+      const selection = inst.term.getSelection()
+      if (selection) void window.api.copyText(selection).catch(() => {})
+      event.preventDefault()
+      return false
+    }
+    // macOS 上 Cmd+C 无选区不向进程发送控制字符；Windows 上 Ctrl+C 无选区作为 SIGINT
+    if (isMac) return false
+  }
+  return true
+}
+
+function fitVisibleInstance(id: string): void {
+  const inst = instances.get(id)
+  if (!inst) return
+  if (inst.host.clientWidth === 0 || inst.host.clientHeight === 0) return
+  try {
+    inst.fit.fit()
+  } catch {
+    // 容器尺寸尚未稳定时忽略
+  }
+}
+
+function ensureInstance(id: string): void {
+  if (instances.has(id)) return
+  const host = hostEls.get(id)
+  if (!host) return
+
+  const term = new Terminal({
+    fontFamily: cssVar('--font-mono', 'Menlo, Monaco, monospace'),
+    fontSize: 12.5,
+    lineHeight: 1.35,
+    cursorBlink: true,
+    scrollback: 10000,
+    theme: buildXtermTheme()
+  })
+  const fit = new FitAddon()
+  term.loadAddon(fit)
+  term.open(host)
+
+  const inst: XtermInstance = { term, fit, host, lastChunkId: 0, disposers: [] }
+  instances.set(id, inst)
+
+  const dataDisposable = term.onData((data) => onTerminalData(id, data))
+  const resizeDisposable = term.onResize(({ cols, rows }) => {
+    if (inst.resizeTimer) clearTimeout(inst.resizeTimer)
+    inst.resizeTimer = setTimeout(() => {
+      inst.resizeTimer = undefined
+      void window.api.resizeTerminal(id, cols, rows).catch(() => {})
+    }, 60)
+  })
+  inst.disposers.push(
+    () => dataDisposable.dispose(),
+    () => resizeDisposable.dispose()
+  )
+  term.attachCustomKeyEventHandler((event) => onXtermKey(inst, event))
+
+  const observer = new ResizeObserver(() => {
+    if (inst.fitRaf) cancelAnimationFrame(inst.fitRaf)
+    inst.fitRaf = requestAnimationFrame(() => {
+      inst.fitRaf = undefined
+      fitVisibleInstance(id)
+    })
+  })
+  observer.observe(host)
+  inst.resizeObserver = observer
+
+  fitVisibleInstance(id)
+  syncChunks(id)
+
+  if (activeTerminalId.value === id && state.terminals[id]?.running) {
+    void nextTick(() => term.focus())
+  }
+}
+
+function disposeInstance(id: string): void {
+  const inst = instances.get(id)
+  if (!inst) return
+  instances.delete(id)
+  inst.resizeObserver?.disconnect()
+  if (inst.fitRaf) cancelAnimationFrame(inst.fitRaf)
+  if (inst.resizeTimer) clearTimeout(inst.resizeTimer)
+  for (const dispose of inst.disposers) {
+    try {
+      dispose()
+    } catch {
+      // 忽略
+    }
+  }
+  try {
+    inst.term.dispose()
+  } catch {
+    // 忽略
+  }
+}
+
+function disposeAllInstances(): void {
+  for (const id of [...instances.keys()]) disposeInstance(id)
+}
+
+function syncInstances(): void {
+  const ids = tabs.value.map((tab) => tab.id)
+  const alive = new Set(ids)
+  for (const id of [...instances.keys()]) {
+    if (!alive.has(id)) disposeInstance(id)
+  }
+  for (const id of ids) ensureInstance(id)
+}
+
+function registerHost(id: string, el: unknown): void {
+  if (el instanceof HTMLElement) {
+    hostEls.set(id, el)
+    if (!instances.has(id)) void nextTick(() => ensureInstance(id))
+  } else {
+    hostEls.delete(id)
+  }
+}
+
+function hostRefSetter(id: string): (el: unknown) => void {
+  let setter = hostRefSetters.get(id)
+  if (!setter) {
+    setter = (el: unknown) => registerHost(id, el)
+    hostRefSetters.set(id, setter)
+  }
+  return setter
+}
+
 // ---- 面板高度拖拽 ----
 let resizing = false
+let resizeFromMaximized = false
+let resizeStarted = false
 let resizeStartY = 0
 let resizeStartHeight = 0
 
 function onResizeMove(e: PointerEvent): void {
   if (!resizing) return
+  if (!resizeStarted) {
+    resizeStarted = true
+    if (resizeFromMaximized) {
+      // 从最大化状态实际拖动时再解除最大化，按当前全屏高度继续缩放
+      setTerminalMaximized(false)
+      resizeFromMaximized = false
+    }
+  }
   const delta = resizeStartY - e.clientY
-  const maxHeight = Math.max(200, Math.round(window.innerHeight * 0.72))
+  const maxHeight = Math.max(200, Math.round(window.innerHeight - 110))
   setTerminalHeight(Math.max(140, Math.min(maxHeight, resizeStartHeight + delta)))
 }
 
 function onResizeEnd(): void {
   if (!resizing) return
   resizing = false
+  resizeStarted = false
+  resizeFromMaximized = false
   window.removeEventListener('pointermove', onResizeMove)
   window.removeEventListener('pointerup', onResizeEnd)
   document.body.style.cursor = ''
@@ -306,29 +568,124 @@ function onResizeEnd(): void {
 
 function startResize(e: PointerEvent): void {
   e.preventDefault()
+  resizeFromMaximized = state.terminalMaximized
+  resizeStarted = false
+  resizeStartHeight = resizeFromMaximized
+    ? Math.max(200, window.innerHeight - 52)
+    : state.terminalHeight
   resizing = true
   resizeStartY = e.clientY
-  resizeStartHeight = state.terminalHeight
   window.addEventListener('pointermove', onResizeMove)
   window.addEventListener('pointerup', onResizeEnd)
   document.body.style.cursor = 'row-resize'
   document.body.style.userSelect = 'none'
 }
 
-onBeforeUnmount(() => {
-  onResizeEnd()
+function onResizeDblClick(): void {
+  toggleTerminalMaximized()
+}
+
+// ---- 响应式联动 ----
+watch(
+  () => tabs.value.map((tab) => tab.id),
+  () => {
+    syncInstances()
+  },
+  { flush: 'post' }
+)
+
+watch(
+  () =>
+    Object.values(state.terminals)
+      .map((tab) => `${tab.id}:${tab.chunks.length}:${tab.chunks[tab.chunks.length - 1]?.id ?? 0}`)
+      .join('|'),
+  () => {
+    for (const id of instances.keys()) syncChunks(id)
+  },
+  { flush: 'post' }
+)
+
+watch(
+  activeTerminalId,
+  (id) => {
+    historyIndex.value = -1
+    inputText.value = ''
+    if (!id) return
+    void nextTick(() => {
+      fitVisibleInstance(id)
+      const tab = state.terminals[id]
+      if (tab?.running) focusActiveTerminal()
+      else focusInput()
+    })
+  },
+  { immediate: true }
+)
+
+watch(
+  () => activeTab.value?.running ?? false,
+  (running, wasRunning) => {
+    const id = activeTerminalId.value
+    if (!id) return
+    if (running && !wasRunning) {
+      void nextTick(() => {
+        if (activeTerminalId.value !== id) return
+        fitVisibleInstance(id)
+        instances.get(id)?.term.focus()
+      })
+    } else if (!running && wasRunning) {
+      void nextTick(() => {
+        if (activeTabHasFocus() || panelHasFocus()) focusInput()
+      })
+    }
+  }
+)
+
+watch(
+  workspaceId,
+  (id) => {
+    if (!id) return
+    historyIndex.value = -1
+    inputText.value = ''
+    void ensureTerminal(id)
+  },
+  { immediate: true }
+)
+
+watch(
+  () => state.resolvedTheme,
+  () => {
+    void nextTick(() => {
+      const theme = buildXtermTheme()
+      for (const inst of instances.values()) inst.term.options.theme = theme
+    })
+  }
+)
+
+onMounted(() => {
+  syncInstances()
 })
 
-const placeholder = computed(() =>
-  activeTab.value?.running
-    ? '输入内容将发送到进程（Enter 发送，Ctrl+C 停止）'
-    : '输入命令后回车执行，例如 pnpm dev'
-)
+onBeforeUnmount(() => {
+  onResizeEnd()
+  disposeAllInstances()
+  hostEls.clear()
+  hostRefSetters.clear()
+})
 </script>
 
 <template>
-  <section class="terminal-panel" :style="{ height: `${state.terminalHeight}px` }">
-    <div class="terminal-resize" title="拖动调整高度" @pointerdown="startResize" />
+  <section
+    ref="panelRef"
+    class="terminal-panel"
+    :class="{ maximized: state.terminalMaximized }"
+    :style="state.terminalMaximized ? undefined : { height: `${state.terminalHeight}px` }"
+  >
+    <div
+      class="terminal-resize"
+      title="拖动调整高度，双击最大化/还原"
+      @pointerdown="startResize"
+      @dblclick="onResizeDblClick"
+    />
 
     <header class="terminal-header">
       <div class="terminal-tabs">
@@ -373,13 +730,32 @@ const placeholder = computed(() =>
         >
           <Eraser :size="14" />
         </button>
-        <button class="terminal-icon-btn" title="关闭终端面板" @click="closePanel">
+        <button
+          class="terminal-icon-btn"
+          :title="state.terminalMaximized ? '还原终端高度' : '最大化终端'"
+          @click="toggleTerminalMaximized"
+        >
+          <Minimize2 v-if="state.terminalMaximized" :size="14" />
+          <Maximize2 v-else :size="14" />
+        </button>
+        <button class="terminal-icon-btn" title="收起终端面板" @click="closePanel">
           <X :size="15" />
         </button>
       </div>
     </header>
 
-    <div ref="bodyRef" class="terminal-body" @scroll="onBodyScroll" @click="onBodyClick">
+    <div class="terminal-body" @click="onBodyClick">
+      <div class="terminal-stage">
+        <div
+          v-for="tab in tabs"
+          v-show="tab.id === activeTerminalId"
+          :key="tab.id"
+          class="terminal-host-wrap"
+        >
+          <div :ref="hostRefSetter(tab.id)" class="terminal-host"></div>
+        </div>
+      </div>
+
       <div v-if="!activeTab" class="terminal-empty">
         <SquareTerminal :size="26" />
         <p>还没有终端，点击下方按钮新建一个。</p>
@@ -389,7 +765,7 @@ const placeholder = computed(() =>
         </button>
       </div>
 
-      <div v-else-if="activeTab.chunks.length === 0" class="terminal-empty">
+      <div v-else-if="showEmptyOverlay" class="terminal-empty">
         <SquareTerminal :size="26" />
         <p>
           将在 <code>{{ workspace?.path }}</code> 中执行命令，输出会实时显示在这里。
@@ -406,24 +782,6 @@ const placeholder = computed(() =>
             {{ script.name }}
           </button>
         </div>
-      </div>
-
-      <div v-else class="terminal-output">
-        <template v-for="chunk in activeTab.chunks" :key="chunk.id">
-          <div v-if="chunk.kind === 'command'" class="term-command">
-            <span class="term-command-mark">{{ promptLabel }} ❯</span>
-            <span>{{ chunk.text }}</span>
-          </div>
-          <div v-else-if="chunk.kind === 'system'" class="term-system">
-            {{ chunk.text }}
-          </div>
-          <div v-else-if="chunk.kind === 'stdin'" class="term-stdin">
-            {{ chunk.text }}
-          </div>
-          <span v-else class="term-chunk">
-            <AnsiText :text="chunk.text" />
-          </span>
-        </template>
       </div>
     </div>
 
@@ -473,18 +831,44 @@ const placeholder = computed(() =>
   background: var(--term-bg);
 }
 
-.terminal-resize {
+/* 最大化：覆盖聊天区（保留顶部会话栏），高度自适应主面板 */
+.terminal-panel.maximized {
   position: absolute;
-  top: -3px;
-  left: 0;
-  right: 0;
-  height: 6px;
-  cursor: row-resize;
-  z-index: 5;
+  inset: 52px 0 0 0;
+  height: auto;
+  min-height: 0;
+  z-index: 30;
+  border-top-color: var(--border);
+  box-shadow: 0 -10px 30px rgba(0, 0, 0, 0.12);
 }
 
-.terminal-resize:hover {
-  background: var(--accent-soft);
+.terminal-resize {
+  position: absolute;
+  top: -4px;
+  left: 0;
+  right: 0;
+  height: 8px;
+  cursor: row-resize;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.terminal-resize::after {
+  content: '';
+  width: 40px;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--border-strong);
+  opacity: 0;
+  transition: opacity 0.12s, background 0.12s;
+}
+
+.terminal-resize:hover::after,
+.terminal-resize:active::after {
+  opacity: 1;
+  background: var(--accent);
 }
 
 .terminal-header {
@@ -608,72 +992,40 @@ const placeholder = computed(() =>
 }
 
 .terminal-body {
+  position: relative;
   flex: 1;
   min-height: 0;
-  overflow-y: auto;
-  padding: 10px 14px 8px;
+  overflow: hidden;
+  background: var(--term-bg);
 }
 
-.terminal-output {
-  font-family: var(--font-mono);
-  font-size: 12.5px;
-  line-height: 1.55;
-  color: var(--term-fg);
-  white-space: pre-wrap;
-  word-break: break-word;
+.terminal-stage {
+  position: absolute;
+  inset: 0;
 }
 
-.term-chunk {
-  white-space: pre-wrap;
+.terminal-host-wrap {
+  position: absolute;
+  inset: 0;
+  padding: 6px 6px 4px 12px;
 }
 
-.term-command {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-  margin-top: 9px;
-  color: var(--accent-strong);
-  font-family: var(--font-mono);
-  font-weight: 600;
-}
-
-.term-command:first-child {
-  margin-top: 0;
-}
-
-.term-command-mark {
-  flex-shrink: 0;
-  color: var(--accent);
-  font-weight: 500;
-  user-select: none;
-}
-
-.term-system {
-  margin: 3px 0;
-  color: var(--text-muted);
-  font-family: var(--font-mono);
-  font-size: 11.5px;
-  user-select: none;
-}
-
-.term-stdin {
-  margin-top: 4px;
-  color: var(--text-secondary);
-}
-
-.term-stdin::before {
-  content: '› ';
-  color: var(--text-muted);
+.terminal-host {
+  width: 100%;
+  height: 100%;
 }
 
 .terminal-empty {
-  height: 100%;
+  position: absolute;
+  inset: 0;
+  z-index: 2;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
   gap: 10px;
   padding: 16px;
+  background: var(--term-bg);
   color: var(--text-muted);
   font-size: 12.5px;
   text-align: center;

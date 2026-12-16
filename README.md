@@ -11,7 +11,7 @@
 - **侧边栏**：按项目（工作目录）分组的会话列表，支持会话搜索、相对时间显示、折叠项目、归档 / 取消归档会话、展开其余会话，以及运行中状态提示。
 - **权限确认**：Claude 请求使用 Write / Bash 等工具时弹出确认卡片，可选「允许一次 / 本次会话始终允许 / 拒绝」。
 - **会话控制**：支持选择模型（默认 / Opus / Sonnet / Haiku）、权限模式（标准 / 自动接受编辑 / 计划模式）、中途停止任务。
-- **内置终端**：聊天页右上角终端按钮或 `Ctrl + \`` 在窗口底部打开终端面板，直接在工作区目录执行任意命令并实时查看日志（支持 ANSI 色彩、多标签页、命令历史、停止长驻进程、发送 stdin 输入、`cd` / `clear` 内建命令，以及一键运行 `package.json` 中的脚本）；关闭面板后终端进程与输出仍保留。
+- **内置终端**：聊天页右上角终端按钮或 `Ctrl + \`` 在窗口底部打开终端面板，基于 `node-pty` + `xterm.js` 提供真正的伪终端（TTY）：直接在工作区目录执行任意命令并实时查看日志，支持 ANSI 色彩、光标定位与全屏刷新（Turborepo 等交互式 TUI 可正常显示并可用键盘交互）、多标签页、命令历史、尺寸自适应、拖动顶边调整高度 / 双击顶边或点按钮最大化与还原、停止长驻进程、`cd` / `clear` 内建命令，以及一键运行 `package.json` 中的脚本；关闭面板后终端进程与输出仍保留。
 - **语音输入**：输入框支持点击麦克风录音并流式转为文字（边说边实时显示，再点一次结束并确认最终文本；Esc 取消），免 API Key：
   - macOS：基于系统语音识别，首次使用需授权麦克风与语音识别权限；
   - Windows：基于本地离线 whisper.cpp（内置 `ggml-small-q5_1` 模型），按停顿分段转写，首次使用需允许麦克风权限。
@@ -55,6 +55,7 @@ pnpm dist:win       # 构建并打包 NSIS 安装包 exe 到 release/
   ```
 - **依赖准备**：`package.json` 的 `pnpm.supportedArchitectures` 已配置为 `os: [current]`、`cpu: [current, x64]`，因此 `pnpm install` 会同时安装 `@anthropic-ai/claude-agent-sdk` 的 `darwin-arm64` 与 `darwin-x64` 原生包（Intel Mac 上只装 x64）。打包时 `electron-builder.yml` 的 `files` 规则会按目标架构只保留对应的一份 SDK 二进制（例如 arm64 包里不会带 darwin-x64）。注意：修改该配置后需要重新执行一次 `pnpm install`。
 - **语音组件**：`pnpm dist:mac*` 会先执行 `prepare:speech` → `scripts/build-speech-helper.sh`，用 `swiftc` 分别编译 `arm64` 和 `x86_64` 后通过 `lipo` 合并为通用二进制（最低系统 `macOS 13.0`，与 Electron 45 一致），两个 DMG 共用同一个 `SpeechHelper.app`。
+- **终端组件**：终端依赖 `node-pty`（原生模块，N-API 预编译）与 `@xterm/xterm`（纯 JS，打包进渲染层）。`electron-builder.yml` 已通过 `asarUnpack` 将 `node-pty` 解包；若 `spawn-helper` 缺少可执行权限，主进程启动时会自动补上。
 - **验证产物**：
   ```bash
   # 语音组件应为 x86_64 + arm64 通用二进制
@@ -93,7 +94,7 @@ src/
     claude.ts      SessionRuntime：封装 @anthropic-ai/claude-agent-sdk
                    将 stream-json 事件归一化为消息/工具调用块，处理权限回调与中断
     claudeSpawn.ts Windows npm 版 .cmd CLI 的启动适配
-    terminal.ts    内置终端：按命令派生 shell 子进程，流式输出、进程组停止与脚本检测
+    terminal.ts    内置终端：基于 node-pty 派生真实 TTY 进程，流式输出、窗口尺寸同步与脚本检测
     store.ts       JSON 文件持久化（index.json + sessions/<id>.json）
     speech/        语音识别平台实现（同一 IPC 契约）
       mac.ts       macOS：SpeechHelper.app + FIFO（系统语音）

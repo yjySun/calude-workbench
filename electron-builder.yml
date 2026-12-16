@@ -3,6 +3,9 @@ productName: Claude Workbench
 directories:
   output: release
 asar: true
+# node-pty 是原生模块，必须解包到 app.asar.unpacked 才能加载 .node 与 spawn-helper
+asarUnpack:
+  - node_modules/node-pty/**
 files:
   - out/**
   - package.json

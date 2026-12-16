@@ -78,6 +78,7 @@ interface AppState {
   filePreview: FilePreviewView | null
   /** 内置终端面板 */
   terminalOpen: boolean
+  terminalMaximized: boolean
   terminalHeight: number
   terminals: Record<string, TerminalTabView>
   /** 工作区 -> 终端标签页顺序 */
@@ -118,6 +119,7 @@ export const state = reactive<AppState>({
   gitLoading: {},
   filePreview: null,
   terminalOpen: false,
+  terminalMaximized: false,
   terminalHeight: 320,
   terminals: {},
   workspaceTerminals: {},
@@ -132,7 +134,7 @@ const THEME_KEY = 'cw-theme'
 const NOTIFY_KEY = 'cw-notify-enabled'
 const TERMINAL_OPEN_KEY = 'cw-terminal-open'
 const TERMINAL_HEIGHT_KEY = 'cw-terminal-height'
-const MAX_TERMINAL_RENDER_CHARS = 300_000
+const MAX_TERMINAL_RENDER_CHARS = 1_000_000
 
 /** 每个终端当前本地缓存的字符数（用于修剪输出，不需要响应式） */
 const terminalCharCounts = new Map<string, number>()
@@ -937,11 +939,20 @@ function replaceWorkspaceTerminals(workspaceId: string, list: TerminalState[]): 
 
 export function setTerminalOpen(open: boolean): void {
   state.terminalOpen = open
+  if (!open) state.terminalMaximized = false
   persistTerminalOpen()
 }
 
 export function toggleTerminalPanel(): void {
   setTerminalOpen(!state.terminalOpen)
+}
+
+export function setTerminalMaximized(maximized: boolean): void {
+  state.terminalMaximized = maximized
+}
+
+export function toggleTerminalMaximized(): void {
+  state.terminalMaximized = !state.terminalMaximized
 }
 
 export function setTerminalHeight(height: number): void {

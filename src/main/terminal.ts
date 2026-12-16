@@ -1,8 +1,10 @@
-import { spawn, type ChildProcess } from 'node:child_process'
+import { spawn as spawnChild } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
+import { createRequire } from 'node:module'
 import os from 'node:os'
 import path from 'node:path'
+import { spawn as spawnPty, type IPty } from 'node-pty'
 import { buildClaudeEnv } from './claude'
 import type {
   TerminalChunk,
@@ -12,10 +14,12 @@ import type {
   TerminalState
 } from '@shared/types'
 
-/** 每个终端保留的最大输出字符数，超出后丢弃最早的输出 */
-const MAX_OUTPUT_CHARS = 300_000
+/** 每个终端保留的最大输出字符数，超出后丢弃最早的输出（仅影响重开面板的回放） */
+const MAX_OUTPUT_CHARS = 1_000_000
 const MAX_SINGLE_CHUNK_CHARS = 32_000
 const KILL_GRACE_MS = 1500
+const DEFAULT_COLS = 120
+const DEFAULT_ROWS = 30
 
 export interface TerminalCallbacks {
   onChunk(terminalId: string, chunk: TerminalChunk): void
@@ -27,18 +31,17 @@ interface TerminalSession {
   id: string
   workspaceId: string
   cwd: string
+  cols: number
+  rows: number
   running: boolean
   command?: string
   exitCode?: number | null
   chunks: TerminalChunk[]
   totalChars: number
   seq: number
-  child?: ChildProcess
+  pty?: IPty
   stopped?: boolean
   closeTimer?: NodeJS.Timeout
-  /** 跨数据块被截断的 ANSI 转义序列缓存 */
-  pendingOut: string
-  pendingErr: string
   closed?: boolean
 }
 
@@ -54,13 +57,43 @@ function stripQuotes(value: string): string {
 }
 
 /**
- * 内置终端：按命令派生独立子进程（无 PTY），流式收集 stdout/stderr。
- * 对 dev server 这类长驻进程提供停止（终止整个进程组）、stdin 输入与日志保留。
+ * node-pty 在 macOS / Linux 通过 spawn-helper 启动子进程，部分包管理器（如 pnpm）
+ * 解包后可能丢失可执行位，这里在启动前兜底补上。
+ */
+function ensureSpawnHelperExecutable(): void {
+  if (process.platform === 'win32') return
+  try {
+    const require = createRequire(import.meta.url)
+    let pkgDir = path.dirname(require.resolve('node-pty/package.json'))
+    // 打包后 node-pty 位于 app.asar.unpacked
+    pkgDir = pkgDir.replace('app.asar', 'app.asar.unpacked')
+    const candidates = [
+      path.join(pkgDir, 'prebuilds', `${process.platform}-${process.arch}`, 'spawn-helper'),
+      path.join(pkgDir, 'build', 'Release', 'spawn-helper')
+    ]
+    for (const file of candidates) {
+      try {
+        const stat = fs.statSync(file)
+        if ((stat.mode & 0o111) === 0) fs.chmodSync(file, 0o755)
+      } catch {
+        // 文件不存在则尝试下一个
+      }
+    }
+  } catch {
+    // 找不到 node-pty 包目录时忽略，让 spawn 自己报错
+  }
+}
+
+/**
+ * 内置终端：基于 node-pty 派生真正的 TTY 进程，输出以原始字节流返回给渲染层，
+ * 由 xterm.js 负责渲染（支持 ANSI 色彩、光标定位、备用屏幕缓冲与 Turbo 等交互式 TUI）。
  */
 export class TerminalManager {
   private sessions = new Map<string, TerminalSession>()
 
-  constructor(private readonly callbacks: TerminalCallbacks) {}
+  constructor(private readonly callbacks: TerminalCallbacks) {
+    ensureSpawnHelperExecutable()
+  }
 
   list(workspaceId: string): TerminalState[] {
     return [...this.sessions.values()]
@@ -73,13 +106,13 @@ export class TerminalManager {
       id: randomUUID(),
       workspaceId,
       cwd: workspacePath,
+      cols: DEFAULT_COLS,
+      rows: DEFAULT_ROWS,
       running: false,
       exitCode: null,
       chunks: [],
       totalChars: 0,
-      seq: 0,
-      pendingOut: '',
-      pendingErr: ''
+      seq: 0
     }
     this.sessions.set(session.id, session)
     return this.snapshot(session)
@@ -96,8 +129,6 @@ export class TerminalManager {
     session.exitCode = null
     session.running = true
     session.stopped = false
-    session.pendingOut = ''
-    session.pendingErr = ''
     this.appendChunk(session, 'command', command)
 
     const isWin = process.platform === 'win32'
@@ -106,17 +137,17 @@ export class TerminalManager {
     const env = buildClaudeEnv()
     if (!env.TERM) env.TERM = 'xterm-256color'
     if (!env.COLORTERM) env.COLORTERM = 'truecolor'
-    // 通过管道采集输出时很多 CLI 会关闭颜色，显式开启以便渲染 ANSI 色彩
-    if (!env.FORCE_COLOR && !env.NO_COLOR) env.FORCE_COLOR = '1'
 
-    let child: ChildProcess
+    let proc: IPty
     try {
-      child = spawn(shell, args, {
+      proc = spawnPty(shell, args, {
+        name: 'xterm-256color',
+        cols: session.cols,
+        rows: session.rows,
         cwd: session.cwd,
         env,
-        windowsHide: true,
-        detached: !isWin,
-        stdio: ['pipe', 'pipe', 'pipe']
+        encoding: 'utf8',
+        useConpty: isWin
       })
     } catch (err) {
       session.running = false
@@ -124,84 +155,78 @@ export class TerminalManager {
       this.appendChunk(
         session,
         'stderr',
-        `启动失败：${err instanceof Error ? err.message : String(err)}\n`
+        `启动失败：${err instanceof Error ? err.message : String(err)}\r\n`
       )
       this.emitState(session)
       return
     }
 
-    session.child = child
-    child.stdout?.setEncoding('utf8')
-    child.stderr?.setEncoding('utf8')
-    child.stdout?.on('data', (data: string) => this.handleStreamData(session, 'stdout', data))
-    child.stderr?.on('data', (data: string) => this.handleStreamData(session, 'stderr', data))
-    child.stdin?.on('error', () => {
-      // 进程退出后写入 stdin 会产生 EPIPE，忽略即可
-    })
+    session.pty = proc
 
-    const finish = (code: number | null, signal: NodeJS.Signals | null, error?: string): void => {
-      if (session.closed || session.child !== child) return
+    const finish = (exitCode: number, signal: number | undefined, error?: string): void => {
+      if (session.closed || session.pty !== proc) return
       if (session.closeTimer) {
         clearTimeout(session.closeTimer)
         session.closeTimer = undefined
       }
-      session.child = undefined
+      session.pty = undefined
       session.running = false
-      session.exitCode = code
-      if (session.pendingOut) {
-        this.appendChunk(session, 'stdout', session.pendingOut)
-        session.pendingOut = ''
-      }
-      if (session.pendingErr) {
-        this.appendChunk(session, 'stderr', session.pendingErr)
-        session.pendingErr = ''
-      }
+      session.exitCode = exitCode
       if (error) {
-        this.appendChunk(session, 'stderr', `启动失败：${error}\n`)
+        this.appendChunk(session, 'stderr', `终端错误：${error}\r\n`)
       } else if (session.stopped) {
         this.appendChunk(session, 'system', '进程已停止')
-      } else if (code === 0) {
-        this.appendChunk(session, 'system', '进程已退出（退出码 0）')
-      } else if (signal) {
+      } else if (signal && signal !== 0) {
         this.appendChunk(session, 'system', `进程已终止（信号 ${signal}）`)
+      } else if (exitCode === 0) {
+        this.appendChunk(session, 'system', '进程已退出（退出码 0）')
       } else {
-        this.appendChunk(session, 'system', `进程已退出（退出码 ${code ?? '未知'}）`)
+        this.appendChunk(session, 'system', `进程已退出（退出码 ${exitCode}）`)
       }
       session.stopped = false
       this.emitState(session)
     }
 
-    child.on('error', (err) => finish(null, null, err.message))
-    child.on('close', (code, signal) => finish(code, signal))
+    proc.onData((data) => this.appendChunk(session, 'stdout', data))
+    proc.onExit(({ exitCode, signal }) => finish(exitCode, signal))
     this.emitState(session)
   }
 
   input(terminalId: string, data: string): void {
     const session = this.require(terminalId)
-    const child = session.child
-    if (
-      !session.running ||
-      !child?.stdin ||
-      child.stdin.destroyed ||
-      !child.stdin.writable
-    ) {
-      throw new Error('当前没有正在运行的命令')
+    const proc = session.pty
+    if (!session.running || !proc) throw new Error('当前没有正在运行的命令')
+    // TTY 本身会回显输入，无需额外追加 echo 块
+    proc.write(data)
+  }
+
+  resize(terminalId: string, cols: number, rows: number): void {
+    const session = this.require(terminalId)
+    if (!Number.isFinite(cols) || !Number.isFinite(rows)) return
+    const nextCols = Math.max(20, Math.min(500, Math.round(cols)))
+    const nextRows = Math.max(5, Math.min(200, Math.round(rows)))
+    if (session.cols === nextCols && session.rows === nextRows) return
+    session.cols = nextCols
+    session.rows = nextRows
+    if (session.pty) {
+      try {
+        session.pty.resize(nextCols, nextRows)
+      } catch {
+        // 进程可能刚好退出，忽略
+      }
     }
-    child.stdin.write(data)
-    const echo = data.replace(/\r/g, '').replace(/\n$/, '')
-    if (echo) this.appendChunk(session, 'stdin', echo)
   }
 
   stop(terminalId: string): void {
     const session = this.require(terminalId)
-    const child = session.child
-    if (!child || !session.running || !child.pid) return
+    const proc = session.pty
+    if (!proc || !session.running) return
     session.stopped = true
-    this.killTree(child, false)
+    this.killTree(proc, false)
     if (session.closeTimer) clearTimeout(session.closeTimer)
     session.closeTimer = setTimeout(() => {
       session.closeTimer = undefined
-      if (session.child === child && session.running) this.killTree(child, true)
+      if (session.pty === proc && session.running) this.killTree(proc, true)
     }, KILL_GRACE_MS)
   }
 
@@ -235,13 +260,10 @@ export class TerminalManager {
       clearTimeout(session.closeTimer)
       session.closeTimer = undefined
     }
-    const child = session.child
-    session.child = undefined
+    const proc = session.pty
+    session.pty = undefined
     session.running = false
-    if (child) {
-      this.killTree(child, true)
-      // 被动关闭时不再推送任何事件，渲染层会自行移除该终端
-    }
+    if (proc) this.killTree(proc, true)
     this.sessions.delete(session.id)
   }
 
@@ -303,24 +325,6 @@ export class TerminalManager {
     }
   }
 
-  /** 数据块末尾可能截断了 ANSI 转义序列，先缓存起来等下一块拼完整再输出 */
-  private handleStreamData(
-    session: TerminalSession,
-    kind: 'stdout' | 'stderr',
-    raw: string
-  ): void {
-    const key = kind === 'stdout' ? 'pendingOut' : 'pendingErr'
-    let text = session[key] + raw
-    const incomplete = /\x1b(?:\[[0-?]*[ -/]*|\][^\x07\x1b]*)?$/.exec(text)
-    if (incomplete && text.length - (incomplete.index ?? 0) <= 64) {
-      session[key] = text.slice(incomplete.index ?? 0)
-      text = text.slice(0, incomplete.index ?? 0)
-    } else {
-      session[key] = ''
-    }
-    if (text) this.appendChunk(session, kind, text)
-  }
-
   private handleBuiltin(session: TerminalSession, command: string): boolean {
     if (command === 'clear' || command === 'cls') {
       session.chunks = []
@@ -360,34 +364,32 @@ export class TerminalManager {
     return true
   }
 
-  private killTree(child: ChildProcess, force: boolean): void {
-    const pid = child.pid
+  private killTree(proc: IPty, force: boolean): void {
+    const pid = proc.pid
     if (!pid) return
     if (process.platform === 'win32') {
       try {
-        spawn('taskkill', ['/pid', String(pid), '/T', '/F'], {
+        spawnChild('taskkill', ['/pid', String(pid), '/T', '/F'], {
           windowsHide: true,
           stdio: 'ignore'
         })
       } catch {
         // 忽略
       }
-      if (force) {
-        try {
-          child.kill('SIGKILL')
-        } catch {
-          // 忽略
-        }
+      try {
+        proc.kill()
+      } catch {
+        // 忽略
       }
       return
     }
     const signal = force ? 'SIGKILL' : 'SIGTERM'
     try {
-      // detached 派生的子进程拥有独立进程组，负 PID 可连同 pnpm/vite 等子进程一起终止
+      // PTY 子进程是独立会话的进程组组长，负 PID 可连同 pnpm/vite 等子进程一起终止
       process.kill(-pid, signal)
     } catch {
       try {
-        child.kill(signal)
+        proc.kill(signal)
       } catch {
         // 忽略
       }
