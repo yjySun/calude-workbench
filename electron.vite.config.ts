@@ -11,6 +11,7 @@ export default defineConfig({
       }
     },
     build: {
+      minify: 'esbuild',
       rollupOptions: {
         input: { index: resolve(import.meta.dirname, 'src/main/index.ts') }
       }
@@ -24,6 +25,7 @@ export default defineConfig({
       }
     },
     build: {
+      minify: 'esbuild',
       rollupOptions: {
         input: { index: resolve(import.meta.dirname, 'src/preload/index.ts') },
         output: {
@@ -43,6 +45,7 @@ export default defineConfig({
       }
     },
     build: {
+      minify: 'esbuild',
       rollupOptions: {
         input: { index: resolve(import.meta.dirname, 'src/renderer/index.html') }
       }

@@ -3,6 +3,12 @@ productName: Claude Workbench
 directories:
   output: release
 asar: true
+# 只保留中英文 Chromium/Electron locale，减少约 45MB（Windows locales/*.pak）
+electronLanguages:
+  - en
+  - zh-CN
+  - zh-TW
+compression: maximum
 # node-pty 自带各平台预编译二进制（N-API，见 prebuilds/），运行时按平台/架构加载，
 # 无需 @electron/rebuild 重建。重建在 macOS 上交叉编译 Windows 时会调用 node-gyp 并失败
 # （node-gyp does not support cross-compiling native modules from source），故关闭。
@@ -13,9 +19,21 @@ asarUnpack:
 files:
   - out/**
   - package.json
-  # 只打包目标架构的 Claude Agent SDK 原生二进制（node_modules 仅支持以 ! 开头的排除规则）；
-  # pnpm 会同时安装 darwin-arm64 与 darwin-x64 两个包，这里用 ${arch} 排除另一个架构，避免安装包体积翻倍。
-  - "!**/@anthropic-ai/claude-agent-sdk-darwin-!(${arch})/**"
+  # 运行时始终使用系统里的 claude CLI（所有 query 都显式传 pathToClaudeCodeExecutable），
+  # SDK 自带的各平台原生 claude 二进制（每个约 300MB）不会被使用，全部排除。
+  - "!**/@anthropic-ai/claude-agent-sdk-*/**"
+  # 以下依赖只被渲染进程使用，已由 Vite 打进 out/renderer，无需在 asar 里再带一份完整包
+  - "!**/node_modules/dompurify/**"
+  - "!**/node_modules/highlight.js/**"
+  - "!**/node_modules/lucide-vue-next/**"
+  - "!**/node_modules/marked/**"
+  - "!**/node_modules/@types/**"
+  # node-pty 运行时只需要 lib 与当前平台的原生产物，源码/脚本/winpty 源码无需打包
+  - "!**/node_modules/node-pty/src/**"
+  - "!**/node_modules/node-pty/scripts/**"
+  - "!**/node_modules/node-pty/deps/**"
+  # 不打包 source map 等非运行时文件
+  - "!**/*.map"
 mac:
   target:
     - target: dmg
@@ -44,6 +62,13 @@ win:
   extraResources:
     - from: resources/whisper/win-x64
       to: whisper/win-x64
+      # whisper-cli 只依赖 whisper.dll / ggml*.dll / ggml-cpu-*.dll；
+      # SDL2.dll、parakeet.dll、llama.dll 未被任何二进制引用，排除以减小安装包
+      filter:
+        - "**/*"
+        - "!SDL2.dll"
+        - "!parakeet.dll"
+        - "!llama.dll"
 nsis:
   oneClick: false
   perMachine: false
