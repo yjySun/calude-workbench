@@ -1769,6 +1769,17 @@ function registerIpc(): void {
     return next
   })
 
+  ipcMain.handle('providers:clear', () => {
+    ensureNoRunningSessions()
+    const next = providers.clearSelection()
+    resetForConfigChange()
+    return next
+  })
+
+  ipcMain.handle('providers:test', ({ }, input: ClaudeProviderInput) =>
+    providers.test(input)
+  )
+
   ipcMain.handle('files:list', ({ }, workspaceId: string): Promise<string[]> => {
     const workspace = store.getIndex().workspaces.find((w) => w.id === workspaceId)
     if (!workspace) return Promise.resolve([])

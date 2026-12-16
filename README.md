@@ -17,7 +17,7 @@
   - macOS：基于系统语音识别，首次使用需授权麦克风与语音识别权限；
   - Windows：基于本地离线 whisper.cpp（内置 `ggml-small-q5_1` 模型），按停顿分段转写，首次使用需允许麦克风权限。
 - **复用本机登录**：直接调用系统里的 `claude` CLI 及其配置、技能、MCP、登录态，无需在应用内再配 API Key。
-- **Claude 中转站切换**：侧边栏底部「中转站」入口可管理多个 Claude 中转站 / API 配置，一键切换并写入本机 `~/.claude/settings.json` 的 `env`（保留 `model` / `theme` 等其他设置），切换后后续对话自动使用新配置；有对话正在执行时会先拦截，避免运行中切换配置。配置项支持名称、Base URL、认证字段（`ANTHROPIC_AUTH_TOKEN` / `ANTHROPIC_API_KEY`）与 API Token、模型映射（Sonnet / Opus / Fable / Haiku / Subagent 的显示名称、实际请求模型与 1M 声明，支持一键填充全部角色）以及额外环境变量。
+- **Claude 中转站切换**：侧边栏底部「中转站」入口可管理多个 Claude 中转站 / API 配置，一键切换并写入本机 `~/.claude/settings.json` 的 `env`（保留 `model` / `theme` 等其他设置），切换后后续对话自动使用新配置；有对话正在执行时会先拦截，避免运行中切换配置。配置项支持名称、Base URL、认证字段（`ANTHROPIC_AUTH_TOKEN` / `ANTHROPIC_API_KEY`）与 API Token、模型映射（Sonnet / Opus / Fable / Haiku / Subagent 的显示名称、实际请求模型与 1M 声明，支持一键填充全部角色）以及额外环境变量；保存前后均可一键测试连接，也可选择「不使用任何中转站」清除中转站环境变量、恢复 Claude 默认配置 / 本机登录态。
 
 ## 环境要求
 

@@ -1,24 +1,30 @@
 <script setup lang="ts">
 import { computed, reactive, ref } from 'vue'
 import {
+  AlertTriangle,
   ArrowLeft,
   Check,
+  CheckCircle2,
   Eye,
   EyeOff,
   Globe,
+  Loader2,
   Pencil,
   Plus,
   Server,
   Trash2,
-  X
+  X,
+  Zap
 } from 'lucide-vue-next'
-import type { ClaudeProvider, ClaudeProviderInput } from '@shared/types'
+import type { ClaudeProvider, ClaudeProviderInput, ProviderTestResult } from '@shared/types'
 import {
+  clearProviderSelection,
   closeProviderDialog,
   removeProvider,
   saveProvider,
   state,
-  switchProvider
+  switchProvider,
+  testProvider
 } from '../store'
 
 type AuthField = 'ANTHROPIC_AUTH_TOKEN' | 'ANTHROPIC_API_KEY'
@@ -96,6 +102,11 @@ function emptyRoles(): Record<RoleKey, RoleForm> {
 const formMode = ref<{ kind: 'create' } | { kind: 'edit'; id: string } | null>(null)
 const saving = ref(false)
 const switchingId = ref<string | null>(null)
+const clearingSelection = ref(false)
+const testingForm = ref(false)
+const formTestResult = ref<ProviderTestResult | null>(null)
+const testingId = ref<string | null>(null)
+const listTestResults = reactive<Record<string, ProviderTestResult>>({})
 const showToken = ref(false)
 const formError = ref('')
 const form = reactive({
@@ -148,6 +159,7 @@ function resetForm(): void {
   formError.value = ''
   showToken.value = false
   quickModel.value = ''
+  formTestResult.value = null
   Object.assign(roles, emptyRoles())
 }
 
@@ -283,6 +295,44 @@ async function onSwitch(provider: ClaudeProvider): Promise<void> {
   }
 }
 
+async function onTestForm(): Promise<void> {
+  if (testingForm.value || saving.value) return
+  formError.value = ''
+  formTestResult.value = null
+  const input = buildInput()
+  if (!input) return
+  testingForm.value = true
+  try {
+    formTestResult.value = await testProvider(input)
+  } finally {
+    testingForm.value = false
+  }
+}
+
+async function onTestProvider(provider: ClaudeProvider): Promise<void> {
+  if (testingId.value) return
+  testingId.value = provider.id
+  delete listTestResults[provider.id]
+  try {
+    listTestResults[provider.id] = await testProvider({
+      name: provider.name,
+      env: { ...provider.env }
+    })
+  } finally {
+    testingId.value = null
+  }
+}
+
+async function onClearSelection(): Promise<void> {
+  if (clearingSelection.value || !state.currentProviderId) return
+  clearingSelection.value = true
+  try {
+    await clearProviderSelection()
+  } finally {
+    clearingSelection.value = false
+  }
+}
+
 function onDelete(provider: ClaudeProvider): void {
   const ok = window.confirm(`删除中转站配置「${provider.name}」？\n已写入的 Claude 设置不会被改动。`)
   if (!ok) return
@@ -313,7 +363,7 @@ function onDelete(provider: ClaudeProvider): void {
             <template v-if="currentProvider">
               当前使用：<strong>{{ currentProvider.name }}</strong>
             </template>
-            <template v-else>当前未匹配任何已保存配置</template>
+            <template v-else>当前未选择中转站（使用 Claude 默认配置 / 本机登录态）</template>
           </div>
           <button class="btn primary" @click="startCreate">
             <Plus :size="14" />
@@ -322,6 +372,32 @@ function onDelete(provider: ClaudeProvider): void {
         </div>
 
         <div class="provider-list">
+          <div
+            class="provider-card none-card"
+            :class="{ current: !state.currentProviderId }"
+          >
+            <div class="provider-main">
+              <div class="provider-name-row">
+                <span class="provider-name">不使用任何中转站</span>
+                <span v-if="!state.currentProviderId" class="current-badge muted">未选择</span>
+              </div>
+              <div class="provider-meta">
+                <span class="meta-item">
+                  清除中转站环境变量，使用 Claude 默认配置 / 本机登录态
+                </span>
+              </div>
+            </div>
+            <div class="provider-actions">
+              <button
+                class="btn secondary"
+                :disabled="!state.currentProviderId || clearingSelection"
+                @click="onClearSelection"
+              >
+                {{ state.currentProviderId ? (clearingSelection ? '处理中…' : '不使用') : '已不使用' }}
+              </button>
+            </div>
+          </div>
+
           <div v-if="state.providers.length === 0" class="empty-state">
             <Globe :size="26" class="empty-icon" />
             <p>还没有中转站配置。</p>
@@ -351,6 +427,15 @@ function onDelete(provider: ClaudeProvider): void {
                 <span class="meta-sep">·</span>
                 <span class="meta-item">{{ envCount(provider) }} 项环境变量</span>
               </div>
+              <div
+                v-if="listTestResults[provider.id]"
+                class="test-result compact"
+                :class="listTestResults[provider.id].ok ? 'ok' : 'fail'"
+              >
+                <CheckCircle2 v-if="listTestResults[provider.id].ok" :size="12" />
+                <AlertTriangle v-else :size="12" />
+                <span>{{ listTestResults[provider.id].message }}</span>
+              </div>
             </div>
             <div class="provider-actions">
               <button
@@ -359,6 +444,15 @@ function onDelete(provider: ClaudeProvider): void {
                 @click="onSwitch(provider)"
               >
                 {{ state.currentProviderId === provider.id ? '使用中' : switchingId === provider.id ? '切换中…' : '切换' }}
+              </button>
+              <button
+                class="icon-action"
+                :disabled="testingId !== null"
+                :title="testingId === provider.id ? '测试中…' : '测试连接'"
+                @click="onTestProvider(provider)"
+              >
+                <Loader2 v-if="testingId === provider.id" :size="13" class="spin" />
+                <Zap v-else :size="13" />
               </button>
               <button class="icon-action" title="编辑" @click="startEdit(provider)">
                 <Pencil :size="13" />
@@ -520,13 +614,29 @@ function onDelete(provider: ClaudeProvider): void {
           </label>
 
           <p v-if="formError" class="form-error">{{ formError }}</p>
+          <div
+            v-if="formTestResult"
+            class="test-result"
+            :class="formTestResult.ok ? 'ok' : 'fail'"
+          >
+            <CheckCircle2 v-if="formTestResult.ok" :size="14" />
+            <AlertTriangle v-else :size="14" />
+            <span>{{ formTestResult.message }}</span>
+          </div>
         </div>
 
         <div class="dialog-footer">
-          <button class="btn ghost" :disabled="saving" @click="cancelForm">取消</button>
-          <button class="btn primary" :disabled="saving" @click="onSubmit">
-            {{ saving ? '保存中…' : '保存' }}
+          <button class="btn secondary" :disabled="saving || testingForm" @click="onTestForm">
+            <Loader2 v-if="testingForm" :size="13" class="spin" />
+            <Zap v-else :size="13" />
+            <span>{{ testingForm ? '测试中…' : '测试连接' }}</span>
           </button>
+          <div class="footer-right">
+            <button class="btn ghost" :disabled="saving" @click="cancelForm">取消</button>
+            <button class="btn primary" :disabled="saving || testingForm" @click="onSubmit">
+              {{ saving ? '保存中…' : '保存' }}
+            </button>
+          </div>
         </div>
       </template>
 
@@ -731,6 +841,15 @@ function onDelete(provider: ClaudeProvider): void {
   flex-shrink: 0;
 }
 
+.current-badge.muted {
+  background: var(--bg-active);
+  color: var(--text-muted);
+}
+
+.none-card .provider-meta {
+  white-space: normal;
+}
+
 .provider-meta {
   display: flex;
   align-items: center;
@@ -778,6 +897,11 @@ function onDelete(provider: ClaudeProvider): void {
 .icon-action:hover {
   background: var(--bg-hover);
   color: var(--text);
+}
+
+.icon-action:disabled {
+  opacity: 0.5;
+  cursor: default;
 }
 
 .icon-action.danger:hover {
@@ -1032,12 +1156,65 @@ function onDelete(provider: ClaudeProvider): void {
   color: var(--danger);
 }
 
+.test-result {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 7px 9px;
+  border-radius: 8px;
+  font-size: 12px;
+  line-height: 1.5;
+  word-break: break-word;
+}
+
+.test-result.compact {
+  margin-top: 5px;
+  padding: 4px 7px;
+  font-size: 11.5px;
+  width: fit-content;
+  max-width: 100%;
+}
+
+.test-result svg {
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+.test-result.ok {
+  color: var(--success);
+  background: rgba(77, 154, 107, 0.1);
+  border: 1px solid rgba(77, 154, 107, 0.3);
+}
+
+.test-result.fail {
+  color: var(--danger);
+  background: var(--danger-soft);
+  border: 1px solid var(--danger-border);
+}
+
+.spin {
+  animation: dialog-spin 0.9s linear infinite;
+}
+
+@keyframes dialog-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
 .dialog-footer {
   display: flex;
-  justify-content: flex-end;
+  align-items: center;
+  justify-content: space-between;
   gap: 8px;
   margin-top: 14px;
   flex-shrink: 0;
+}
+
+.footer-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 
 .settings-path {

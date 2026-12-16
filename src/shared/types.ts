@@ -226,6 +226,14 @@ export interface ClaudeProviderState {
   settingsPath: string
 }
 
+export interface ProviderTestResult {
+  ok: boolean
+  message: string
+  status?: number
+  latencyMs?: number
+  model?: string
+}
+
 export interface InitData {
   workspaces: Workspace[]
   sessions: SessionState[]

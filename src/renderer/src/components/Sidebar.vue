@@ -1027,7 +1027,7 @@ function onSessionDrop(e: DragEvent, session: SessionState): void {
         <Server :size="13" :stroke-width="1.9" class="provider-entry-icon" />
         <span class="provider-entry-label">中转站</span>
         <span class="provider-entry-name" :class="{ empty: !currentProviderName }">
-          {{ currentProviderName || '未配置' }}
+          {{ currentProviderName || '未选择' }}
         </span>
         <ChevronRight :size="12" class="provider-entry-chev" />
       </button>

@@ -12,6 +12,7 @@ import type {
   ImageAttachment,
   ModelOption,
   PermissionDecision,
+  ProviderTestResult,
   PermissionMode,
   PermissionRequest,
   QuestionAnswer,
@@ -1331,5 +1332,36 @@ export async function switchProvider(id: string): Promise<boolean> {
   } catch (err) {
     showToast(cleanErrorMessage(err))
     return false
+  }
+}
+
+export async function clearProviderSelection(): Promise<boolean> {
+  try {
+    const next = await window.api.clearProviderSelection()
+    applyProviderState(next)
+    showToast('已切换为不使用中转站（Claude 默认配置）')
+    void loadModels()
+    return true
+  } catch (err) {
+    showToast(cleanErrorMessage(err))
+    return false
+  }
+}
+
+export async function testProvider(input: ClaudeProviderInput): Promise<ProviderTestResult> {
+  try {
+    // IPC 结构化克隆无法传输 Vue 响应式 Proxy，这里先拷贝成普通对象
+    const rawEnv = input?.env && typeof input.env === 'object' ? input.env : {}
+    const env: Record<string, string> = {}
+    for (const [key, value] of Object.entries(rawEnv)) {
+      if (value !== null && value !== undefined) env[String(key)] = String(value)
+    }
+    const payload: ClaudeProviderInput = {
+      name: typeof input?.name === 'string' ? input.name : '',
+      env
+    }
+    return await window.api.testProvider(payload)
+  } catch (err) {
+    return { ok: false, message: cleanErrorMessage(err) }
   }
 }

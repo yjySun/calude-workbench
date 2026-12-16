@@ -93,6 +93,8 @@ export interface ElectronApi {
   ): Promise<import('./types').ClaudeProviderState>
   deleteProvider(id: string): Promise<import('./types').ClaudeProviderState>
   switchProvider(id: string): Promise<import('./types').ClaudeProviderState>
+  clearProviderSelection(): Promise<import('./types').ClaudeProviderState>
+  testProvider(input: import('./types').ClaudeProviderInput): Promise<import('./types').ProviderTestResult>
   listFiles(workspaceId: string): Promise<string[]>
   readFile(workspaceId: string, filePath: string): Promise<import('./types').FilePreview>
   /** 内置终端 */

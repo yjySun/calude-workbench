@@ -5,7 +5,8 @@ import path from 'node:path'
 import type {
   ClaudeProvider,
   ClaudeProviderInput,
-  ClaudeProviderState
+  ClaudeProviderState,
+  ProviderTestResult
 } from '@shared/types'
 
 interface PersistedProviders {
@@ -56,10 +57,7 @@ function atomicWrite(file: string, content: string): void {
   fs.renameSync(tmp, file)
 }
 
-function normalizeInput(input: ClaudeProviderInput): { name: string; env: Record<string, string> } {
-  const name = typeof input?.name === 'string' ? input.name.trim() : ''
-  if (!name) throw new Error('请填写配置名称')
-  if (name.length > 80) throw new Error('配置名称过长')
+function normalizeEnvInput(input: ClaudeProviderInput): Record<string, string> {
   const rawEnv = input?.env && typeof input.env === 'object' ? input.env : {}
   const env: Record<string, string> = {}
   for (const [rawKey, rawValue] of Object.entries(rawEnv)) {
@@ -71,7 +69,39 @@ function normalizeInput(input: ClaudeProviderInput): { name: string; env: Record
     if (!value) continue
     env[key] = value
   }
-  return { name, env: normalizeEnv(env) }
+  return normalizeEnv(env)
+}
+
+function normalizeInput(input: ClaudeProviderInput): { name: string; env: Record<string, string> } {
+  const name = typeof input?.name === 'string' ? input.name.trim() : ''
+  if (!name) throw new Error('请填写配置名称')
+  if (name.length > 80) throw new Error('配置名称过长')
+  return { name, env: normalizeEnvInput(input) }
+}
+
+function strip1mSuffix(model: string): string {
+  return model.replace(/\[1m\]$/i, '').trim()
+}
+
+function extractErrorDetail(text: string): string {
+  const raw = text.trim()
+  if (!raw) return ''
+  try {
+    const parsed = JSON.parse(raw) as Record<string, unknown>
+    const err = parsed.error
+    if (err && typeof err === 'object') {
+      const msg = (err as Record<string, unknown>).message
+      if (typeof msg === 'string' && msg.trim()) return msg.trim()
+    }
+    if (typeof err === 'string' && err.trim()) return err.trim()
+    for (const key of ['message', 'detail', 'msg', 'error_msg']) {
+      const value = parsed[key]
+      if (typeof value === 'string' && value.trim()) return value.trim()
+    }
+    return raw.slice(0, 200)
+  } catch {
+    return raw.slice(0, 200)
+  }
 }
 
 function isClaudeProvider(value: unknown): value is ClaudeProvider {
@@ -304,5 +334,121 @@ export class ClaudeProviderManager {
     this.data.appliedEnvKeys = Object.keys(provider.env)
     this.writeStore()
     return this.toState()
+  }
+
+  /** 不选择任何中转站：清理此前写入 settings.json 的 env，恢复 Claude 默认配置 / 本机登录态 */
+  clearSelection(): ClaudeProviderState {
+    const settings = this.readSettings()
+    if (settings.env && typeof settings.env === 'object' && !Array.isArray(settings.env)) {
+      const existingEnv = { ...(settings.env as Record<string, unknown>) }
+      for (const key of this.data.appliedEnvKeys) delete existingEnv[key]
+      if (Object.keys(existingEnv).length > 0) settings.env = existingEnv
+      else delete settings.env
+      this.writeSettings(settings)
+    }
+    this.data.currentId = null
+    this.data.appliedEnvKeys = []
+    this.writeStore()
+    return this.toState()
+  }
+
+  /** 测试配置是否可用：发一个最小请求，不修改任何本地配置 */
+  async test(input: ClaudeProviderInput): Promise<ProviderTestResult> {
+    let env: Record<string, string>
+    try {
+      env = normalizeEnvInput(input)
+    } catch (err) {
+      return { ok: false, message: err instanceof Error ? err.message : String(err) }
+    }
+    const explicitBase = env.ANTHROPIC_BASE_URL
+    const base = (explicitBase || 'https://api.anthropic.com').replace(/\/+$/, '')
+    const token = env.ANTHROPIC_AUTH_TOKEN || env.ANTHROPIC_API_KEY || ''
+    if (!explicitBase && !token) {
+      return { ok: false, message: '未填写 Base URL 与 Token（将使用本机 Claude 登录态 / 官方配置）' }
+    }
+    const configuredModel = strip1mSuffix(
+      env.ANTHROPIC_MODEL ||
+        env.ANTHROPIC_DEFAULT_HAIKU_MODEL ||
+        env.ANTHROPIC_DEFAULT_SONNET_MODEL ||
+        env.ANTHROPIC_DEFAULT_OPUS_MODEL ||
+        env.ANTHROPIC_DEFAULT_FABLE_MODEL ||
+        env.CLAUDE_CODE_SUBAGENT_MODEL ||
+        ''
+    )
+    const headers: Record<string, string> = { 'anthropic-version': '2023-06-01' }
+    if (token) {
+      headers['x-api-key'] = token
+      headers.authorization = `Bearer ${token}`
+    }
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), 15000)
+    const startedAt = Date.now()
+    try {
+      const model = configuredModel || undefined
+      const url = model ? `${base}/v1/messages` : `${base}/v1/models`
+      const init: RequestInit = model
+        ? {
+            method: 'POST',
+            headers: { ...headers, 'content-type': 'application/json' },
+            body: JSON.stringify({
+              model,
+              max_tokens: 8,
+              messages: [{ role: 'user', content: 'ping' }]
+            }),
+            signal: controller.signal
+          }
+        : { method: 'GET', headers, signal: controller.signal }
+      const res = await fetch(url, init)
+      const text = await res.text()
+      const latencyMs = Date.now() - startedAt
+      if (res.ok) {
+        let resolvedModel = model
+        if (!resolvedModel) {
+          try {
+            const parsed = JSON.parse(text) as {
+              data?: Array<{ id?: unknown }>
+              models?: Array<{ id?: unknown }>
+            }
+            const first = parsed.data?.[0]?.id ?? parsed.models?.[0]?.id
+            if (typeof first === 'string') resolvedModel = first
+          } catch {
+            // 忽略响应解析失败
+          }
+        }
+        const detail = resolvedModel
+          ? `模型 ${resolvedModel}`
+          : '接口可访问（未配置模型映射）'
+        return {
+          ok: true,
+          message: `连接成功 · ${detail} · ${latencyMs}ms`,
+          status: res.status,
+          latencyMs,
+          model: resolvedModel
+        }
+      }
+      const detail = extractErrorDetail(text)
+      let message: string
+      if (res.status === 401 || res.status === 403) {
+        message = `认证失败（${res.status}）${detail ? `：${detail}` : ''}`
+      } else if (res.status === 404) {
+        message = `请求失败（404）${detail ? `：${detail}` : ''}；请检查 Base URL（不要带末尾 /v1）和模型名`
+      } else {
+        message = `请求失败（${res.status}）${detail ? `：${detail}` : ''}`
+      }
+      return { ok: false, message, status: res.status, latencyMs, model }
+    } catch (err) {
+      const aborted =
+        err instanceof Error &&
+        (err.name === 'AbortError' || /aborted|timeout/i.test(err.message))
+      return {
+        ok: false,
+        message: aborted
+          ? '连接超时（15 秒），请检查 Base URL 与网络'
+          : `网络错误：${err instanceof Error ? err.message : String(err)}`,
+        latencyMs: Date.now() - startedAt
+      }
+    } finally {
+      clearTimeout(timer)
+    }
   }
 }
