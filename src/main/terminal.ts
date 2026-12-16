@@ -45,6 +45,19 @@ interface TerminalSession {
   closed?: boolean
 }
 
+/**
+ * GUI 启动的 Electron 进程通常拿不到交互式 shell 的 locale 环境变量，
+ * 子进程会退回 C locale，导致 BSD ls 把中文文件名显示成问号。
+ * 这里在缺少 UTF-8 locale 时兜底补一个。
+ */
+function ensureUtf8Locale(env: Record<string, string>): void {
+  const effective = env.LC_ALL || env.LC_CTYPE || env.LANG || ''
+  if (/utf-?8/i.test(effective)) return
+  delete env.LC_ALL
+  delete env.LC_CTYPE
+  env.LANG = 'en_US.UTF-8'
+}
+
 function stripQuotes(value: string): string {
   const trimmed = value.trim()
   if (
@@ -135,6 +148,7 @@ export class TerminalManager {
     const shell = isWin ? process.env.ComSpec || 'cmd.exe' : process.env.SHELL || '/bin/zsh'
     const args = isWin ? ['/d', '/s', '/c', command] : ['-ilc', command]
     const env = buildClaudeEnv()
+    if (!isWin) ensureUtf8Locale(env)
     if (!env.TERM) env.TERM = 'xterm-256color'
     if (!env.COLORTERM) env.COLORTERM = 'truecolor'
 
