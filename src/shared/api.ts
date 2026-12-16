@@ -85,6 +85,14 @@ export interface ElectronApi {
   notify(payload: { sessionId: string; title: string; body: string }): Promise<void>
   listSkills(workspaceId: string): Promise<SlashCommandInfo[]>
   listModels(): Promise<ModelOption[]>
+  listProviders(): Promise<import('./types').ClaudeProviderState>
+  createProvider(input: import('./types').ClaudeProviderInput): Promise<import('./types').ClaudeProviderState>
+  updateProvider(
+    id: string,
+    input: import('./types').ClaudeProviderInput
+  ): Promise<import('./types').ClaudeProviderState>
+  deleteProvider(id: string): Promise<import('./types').ClaudeProviderState>
+  switchProvider(id: string): Promise<import('./types').ClaudeProviderState>
   listFiles(workspaceId: string): Promise<string[]>
   readFile(workspaceId: string, filePath: string): Promise<import('./types').FilePreview>
   /** 内置终端 */

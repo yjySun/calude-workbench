@@ -13,6 +13,7 @@ import {
   MessageCircleQuestionMark,
   Plus,
   Search,
+  Server,
   ShieldAlert,
   Trash2,
   X
@@ -26,6 +27,7 @@ import {
   deleteSessions,
   listRecentWorkspaces,
   openFolder,
+  openProviderDialog,
   removeRecentWorkspace,
   removeWorkspace,
   reorderSessions,
@@ -184,6 +186,11 @@ const usageRows = computed(() => {
 })
 
 const query = computed(() => state.searchQuery.trim().toLowerCase())
+
+const currentProviderName = computed(() => {
+  const current = state.providers.find((p) => p.id === state.currentProviderId)
+  return current?.name ?? ''
+})
 
 function matchesQuery(session: SessionState): boolean {
   if (!query.value) return true
@@ -1012,6 +1019,18 @@ function onSessionDrop(e: DragEvent, session: SessionState): void {
     </div>
 
     <div class="sidebar-footer">
+      <button
+        class="provider-entry"
+        :title="currentProviderName ? `当前 Claude 中转站：${currentProviderName}` : '配置 Claude 中转站'"
+        @click="openProviderDialog"
+      >
+        <Server :size="13" :stroke-width="1.9" class="provider-entry-icon" />
+        <span class="provider-entry-label">中转站</span>
+        <span class="provider-entry-name" :class="{ empty: !currentProviderName }">
+          {{ currentProviderName || '未配置' }}
+        </span>
+        <ChevronRight :size="12" class="provider-entry-chev" />
+      </button>
       <div class="usage-stats">
         <div v-for="row in usageRows" :key="row.key" class="usage-row" :title="row.tip">
           <span class="usage-label">{{ row.label }}</span>
@@ -1787,6 +1806,55 @@ function onSessionDrop(e: DragEvent, session: SessionState): void {
 .sidebar-footer {
   flex-shrink: 0;
   padding: 0 13px 8px;
+}
+
+.provider-entry {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 6px;
+  margin-bottom: 5px;
+  border-radius: 7px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  text-align: left;
+  transition: background 0.12s;
+}
+
+.provider-entry:hover {
+  background: var(--bg-hover);
+}
+
+.provider-entry-icon {
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.provider-entry-label {
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.provider-entry-name {
+  flex: 1;
+  min-width: 0;
+  color: var(--text);
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.provider-entry-name.empty {
+  color: var(--text-faint);
+  font-weight: 400;
+}
+
+.provider-entry-chev {
+  color: var(--text-faint);
+  flex-shrink: 0;
 }
 
 /* 花费 / token 统计 */

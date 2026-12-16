@@ -1,6 +1,9 @@
 import { computed, reactive } from 'vue'
 import type {
   ChatMessage,
+  ClaudeProvider,
+  ClaudeProviderInput,
+  ClaudeProviderState,
   FileAttachment,
   FilePreview,
   GitChange,
@@ -91,6 +94,11 @@ interface AppState {
   workspaceTerminals: Record<string, string[]>
   activeTerminalByWorkspace: Record<string, string | null>
   terminalScripts: Record<string, TerminalScript[]>
+  /** Claude 中转站配置 */
+  providers: ClaudeProvider[]
+  currentProviderId: string | null
+  providersSettingsPath: string
+  providerDialogOpen: boolean
 }
 
 export const state = reactive<AppState>({
@@ -133,7 +141,11 @@ export const state = reactive<AppState>({
   terminals: {},
   workspaceTerminals: {},
   activeTerminalByWorkspace: {},
-  terminalScripts: {}
+  terminalScripts: {},
+  providers: [],
+  currentProviderId: null,
+  providersSettingsPath: '',
+  providerDialogOpen: false
 })
 
 let toastTimer: ReturnType<typeof setTimeout> | null = null
@@ -498,6 +510,7 @@ export async function initApp(): Promise<void> {
   }
   state.ready = true
   void loadModels()
+  void loadProviders()
   for (const ws of state.workspaces) void loadGitStatus(ws.id)
   const notifiedSession = pendingNotifySessionId && state.sessions[pendingNotifySessionId]
     ? pendingNotifySessionId
@@ -1254,4 +1267,69 @@ export function sessionPendingInput(sessionId: string): 'question' | 'permission
   if (state.questions.some((q) => q.sessionId === sessionId)) return 'question'
   if (state.permissions.some((p) => p.sessionId === sessionId)) return 'permission'
   return null
+}
+
+function applyProviderState(next: ClaudeProviderState): void {
+  state.providers = Array.isArray(next.providers) ? next.providers : []
+  state.currentProviderId = next.currentId ?? null
+  state.providersSettingsPath = next.settingsPath ?? ''
+}
+
+export async function loadProviders(): Promise<void> {
+  try {
+    applyProviderState(await window.api.listProviders())
+  } catch (err) {
+    console.warn('[providers] 读取中转站配置失败', err)
+  }
+}
+
+export function openProviderDialog(): void {
+  state.providerDialogOpen = true
+  void loadProviders()
+}
+
+export function closeProviderDialog(): void {
+  state.providerDialogOpen = false
+}
+
+export async function saveProvider(
+  id: string | null,
+  input: ClaudeProviderInput
+): Promise<boolean> {
+  try {
+    const next = id
+      ? await window.api.updateProvider(id, input)
+      : await window.api.createProvider(input)
+    const wasCurrent = id !== null && state.currentProviderId === id
+    applyProviderState(next)
+    showToast(id ? '配置已保存' : '已新增中转站配置')
+    if (wasCurrent) void loadModels()
+    return true
+  } catch (err) {
+    showToast(cleanErrorMessage(err))
+    return false
+  }
+}
+
+export async function removeProvider(id: string): Promise<void> {
+  try {
+    applyProviderState(await window.api.deleteProvider(id))
+    showToast('配置已删除')
+  } catch (err) {
+    showToast(cleanErrorMessage(err))
+  }
+}
+
+export async function switchProvider(id: string): Promise<boolean> {
+  try {
+    const next = await window.api.switchProvider(id)
+    applyProviderState(next)
+    const name = next.providers.find((p) => p.id === id)?.name ?? ''
+    showToast(`已切换到「${name}」`)
+    void loadModels()
+    return true
+  } catch (err) {
+    showToast(cleanErrorMessage(err))
+    return false
+  }
 }

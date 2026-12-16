@@ -80,6 +80,13 @@ const api: ElectronApi = {
     ipcRenderer.invoke('app:notify', payload),
   listSkills: (workspaceId: string) => ipcRenderer.invoke('skills:list', workspaceId),
   listModels: () => ipcRenderer.invoke('models:list'),
+  listProviders: () => ipcRenderer.invoke('providers:list'),
+  createProvider: (input: import('@shared/types').ClaudeProviderInput) =>
+    ipcRenderer.invoke('providers:create', input),
+  updateProvider: (id: string, input: import('@shared/types').ClaudeProviderInput) =>
+    ipcRenderer.invoke('providers:update', { id, input }),
+  deleteProvider: (id: string) => ipcRenderer.invoke('providers:delete', id),
+  switchProvider: (id: string) => ipcRenderer.invoke('providers:switch', id),
   listFiles: (workspaceId: string) => ipcRenderer.invoke('files:list', workspaceId),
   readFile: (workspaceId: string, filePath: string) =>
     ipcRenderer.invoke('files:read', { workspaceId, path: filePath }),

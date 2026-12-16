@@ -6,6 +6,7 @@ import ChatView from './components/ChatView.vue'
 import FilePreviewPanel from './components/FilePreviewPanel.vue'
 import SourceControlPanel from './components/SourceControlPanel.vue'
 import PermissionDialog from './components/PermissionDialog.vue'
+import ProviderDialog from './components/ProviderDialog.vue'
 import TerminalPanel from './components/TerminalPanel.vue'
 
 onMounted(() => {
@@ -26,6 +27,7 @@ onMounted(() => {
     />
     <FilePreviewPanel v-if="state.filePreview" />
     <PermissionDialog v-if="state.permissions.length > 0" :request="state.permissions[0]" />
+    <ProviderDialog v-if="state.providerDialogOpen" />
     <Transition name="toast">
       <div v-if="state.toast" class="toast">{{ state.toast }}</div>
     </Transition>

@@ -206,6 +206,26 @@ export interface PermissionRequest {
   createdAt: number
 }
 
+export interface ClaudeProvider {
+  id: string
+  name: string
+  /** 写入 ~/.claude/settings.json 的 env 字段（如 ANTHROPIC_BASE_URL / ANTHROPIC_AUTH_TOKEN） */
+  env: Record<string, string>
+  createdAt: number
+  updatedAt: number
+}
+
+export interface ClaudeProviderInput {
+  name: string
+  env: Record<string, string>
+}
+
+export interface ClaudeProviderState {
+  providers: ClaudeProvider[]
+  currentId: string | null
+  settingsPath: string
+}
+
 export interface InitData {
   workspaces: Workspace[]
   sessions: SessionState[]

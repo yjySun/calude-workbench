@@ -19,10 +19,12 @@ import path from 'node:path'
 import { query } from '@anthropic-ai/claude-agent-sdk'
 import { buildClaudeEnv, SessionRuntime } from './claude'
 import { claudeSpawnOptions } from './claudeSpawn'
+import { ClaudeProviderManager } from './providers'
 import { disposeSpeech, registerSpeechIpc } from './speech'
 import { Store } from './store'
 import { readTerminalScripts, TerminalManager } from './terminal'
 import type {
+  ClaudeProviderInput,
   FileAttachment,
   FilePreview,
   GitChange,
@@ -53,6 +55,7 @@ import type {
 
 let mainWindow: BrowserWindow | null = null
 let store: Store
+let providers: ClaudeProviderManager
 let claudePath: string | null = null
 const runtimes = new Map<string, SessionRuntime>()
 const terminals = new TerminalManager({
@@ -241,6 +244,21 @@ function closeRuntime(sessionId: string): void {
     runtime.close()
     runtimes.delete(sessionId)
   }
+}
+
+/** 切换中转站前检查：有对话正在执行时不允许改动全局配置 */
+function ensureNoRunningSessions(): void {
+  for (const runtime of runtimes.values()) {
+    if (runtime.isRunning()) throw new Error('有对话正在运行，请先停止后再切换配置')
+  }
+}
+
+/** 配置变更后关闭空闲会话并按新配置重建，同时清空模型 / 技能缓存 */
+function resetForConfigChange(): void {
+  for (const id of [...runtimes.keys()]) closeRuntime(id)
+  modelsCache = null
+  modelsInflight = null
+  skillsCache.clear()
 }
 
 const SKILLS_TTL_MS = 30_000
@@ -1722,6 +1740,35 @@ function registerIpc(): void {
 
   ipcMain.handle('models:list', (): Promise<ModelOption[]> => getModels())
 
+  ipcMain.handle('providers:list', () => providers.list())
+
+  ipcMain.handle('providers:create', ({ }, input: ClaudeProviderInput) =>
+    providers.create(input)
+  )
+
+  ipcMain.handle(
+    'providers:update',
+    ({ }, payload: { id: string; input: ClaudeProviderInput }) => {
+      const isCurrent = providers.list().currentId === payload?.id
+      if (isCurrent) {
+        ensureNoRunningSessions()
+        const next = providers.update(payload.id, payload.input)
+        resetForConfigChange()
+        return next
+      }
+      return providers.update(payload?.id, payload?.input)
+    }
+  )
+
+  ipcMain.handle('providers:delete', ({ }, id: string) => providers.remove(id))
+
+  ipcMain.handle('providers:switch', ({ }, id: string) => {
+    ensureNoRunningSessions()
+    const next = providers.switch(id)
+    resetForConfigChange()
+    return next
+  })
+
   ipcMain.handle('files:list', ({ }, workspaceId: string): Promise<string[]> => {
     const workspace = store.getIndex().workspaces.find((w) => w.id === workspaceId)
     if (!workspace) return Promise.resolve([])
@@ -1855,6 +1902,7 @@ app.whenReady().then(() => {
     Menu.setApplicationMenu(null)
   }
   store = new Store(app.getPath('userData'))
+  providers = new ClaudeProviderManager(app.getPath('userData'))
   claudePath = findClaudePath()
   registerIpc()
   createWindow()
