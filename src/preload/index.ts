@@ -76,6 +76,8 @@ const api: ElectronApi = {
     ipcRenderer.invoke('git:checkout', { workspaceId, branch }),
   commitChanges: (workspaceId: string, push: boolean) =>
     ipcRenderer.invoke('git:commit', { workspaceId, push }),
+  pullGitRemote: (workspaceId: string, scope: import('@shared/types').GitPullScope) =>
+    ipcRenderer.invoke('git:pull', { workspaceId, scope }),
   getGitLog: (workspaceId: string, options?: import('@shared/types').GitLogOptions) =>
     ipcRenderer.invoke('git:log', { workspaceId, ...options }),
   getGitCommitFiles: (workspaceId: string, hash: string) =>

@@ -7,6 +7,7 @@ import {
   ChevronRight,
   Clock,
   Cloud,
+  CloudDownload,
   Copy,
   ExternalLink,
   FileDiff,
@@ -28,9 +29,17 @@ import type {
   GitCommitRef,
   GitCommitStats,
   GitFileDiff,
-  GitLogScope
+  GitLogScope,
+  GitPullScope
 } from '@shared/types'
-import { loadGitLog, loadGitStatus, setGitTimelineOpen, showToast, state } from '../store'
+import {
+  loadGitLog,
+  loadGitStatus,
+  pullGitRemote,
+  setGitTimelineOpen,
+  showToast,
+  state
+} from '../store'
 
 const props = defineProps<{ workspaceId: string }>()
 
@@ -333,6 +342,7 @@ function onCardLeave(): void {
 
 function onWindowResize(): void {
   hideHoverCardNow()
+  closePullMenu()
 }
 
 const copiedHash = ref<string | null>(null)
@@ -472,6 +482,73 @@ const diffRows = computed<DiffRow[]>(() => {
   return rows
 })
 
+// ---- 拉取远端更新 ----
+
+const pulling = ref<GitPullScope | null>(null)
+const pullMenuOpen = ref(false)
+const pullAnchor = ref<HTMLElement | null>(null)
+const pullMenuPos = ref<{ left: number; top: number }>({ left: 0, top: 0 })
+const PULL_MENU_WIDTH = 252
+
+const canPull = computed<boolean>(() => Boolean(git.value?.isGit || currentLog.value?.isGit))
+
+const pullTitle = computed<string>(() => {
+  if (pulling.value) return '正在拉取远端更新，请稍候'
+  if (!canPull.value) return '当前工作区不是 git 仓库'
+  if (scope.value === 'all') return '拉取远端更新：fetch 所有远端并更新本地分支'
+  return `拉取当前分支 ${branchLabel.value || ''} 的远端更新`.trim()
+})
+
+function closePullMenu(): void {
+  pullMenuOpen.value = false
+}
+
+function togglePullMenu(): void {
+  if (pulling.value) return
+  if (pullMenuOpen.value) {
+    closePullMenu()
+    return
+  }
+  const el = pullAnchor.value
+  if (!el) return
+  const rect = el.getBoundingClientRect()
+  const left = Math.max(
+    8,
+    Math.min(rect.right - PULL_MENU_WIDTH, window.innerWidth - PULL_MENU_WIDTH - 8)
+  )
+  pullMenuPos.value = { left, top: rect.bottom + 4 }
+  pullMenuOpen.value = true
+}
+
+async function runPull(target: GitPullScope): Promise<void> {
+  if (pulling.value) return
+  closePullMenu()
+  pulling.value = target
+  try {
+    await pullGitRemote(props.workspaceId, target)
+  } finally {
+    pulling.value = null
+  }
+}
+
+function pullByScope(): void {
+  if (!canPull.value) return
+  void runPull(scope.value === 'all' ? 'all' : 'current')
+}
+
+function pickPull(target: GitPullScope): void {
+  void runPull(target)
+}
+
+function onDocMousedown(e: MouseEvent): void {
+  if (!pullMenuOpen.value) return
+  const target = e.target as Node | null
+  if (!target) return
+  const inMenu = target instanceof Element && target.closest('.tl-pull-menu')
+  const onAnchor = pullAnchor.value?.contains(target) ?? false
+  if (!inMenu && !onAnchor) closePullMenu()
+}
+
 // ---- 加载 / 切换 / 快捷键 ----
 
 function refreshNow(): void {
@@ -495,12 +572,16 @@ function setScope(next: GitLogScope): void {
 }
 
 function closePanel(): void {
+  closePullMenu()
   setGitTimelineOpen(false)
 }
 
 function onKeydown(e: KeyboardEvent): void {
   if (e.key !== 'Escape') return
-  if (activeFile.value) {
+  if (pullMenuOpen.value) {
+    closePullMenu()
+    e.stopPropagation()
+  } else if (activeFile.value) {
     closeCommitDiff()
     e.stopPropagation()
   } else if (filter.value) {
@@ -516,6 +597,7 @@ watch(
   () => props.workspaceId,
   (id) => {
     hideHoverCardNow()
+    closePullMenu()
     closeCommitDiff()
     resetCommitFiles()
     resetCommitStats()
@@ -534,6 +616,7 @@ onMounted(() => {
   scope.value = cached?.scope === 'all' ? 'all' : 'head'
   refreshNow()
   document.addEventListener('keydown', onKeydown, true)
+  document.addEventListener('mousedown', onDocMousedown)
   window.addEventListener('resize', onWindowResize)
   // 面板打开期间定期刷新，捕获在终端或外部工具里产生的新提交
   pollTimer = setInterval(() => {
@@ -549,6 +632,7 @@ onBeforeUnmount(() => {
   if (copyTimer) clearTimeout(copyTimer)
   hoverCard.value = null
   document.removeEventListener('keydown', onKeydown, true)
+  document.removeEventListener('mousedown', onDocMousedown)
   window.removeEventListener('resize', onWindowResize)
   diffSeq++
 })
@@ -562,6 +646,28 @@ onBeforeUnmount(() => {
         <span>时间线</span>
       </div>
       <div class="tl-header-actions">
+        <div v-if="!activeFile" ref="pullAnchor" class="tl-pull" :class="{ disabled: !canPull }">
+          <button
+            type="button"
+            class="tl-pull-btn"
+            :disabled="pulling !== null || !canPull"
+            :title="pullTitle"
+            @click="pullByScope"
+          >
+            <Loader2 v-if="pulling" :size="13" class="spin" />
+            <CloudDownload v-else :size="13" />
+            <span>{{ pulling ? '拉取中' : '拉取' }}</span>
+          </button>
+          <button
+            type="button"
+            class="tl-pull-caret"
+            :disabled="pulling !== null || !canPull"
+            title="选择拉取范围"
+            @click.stop="togglePullMenu"
+          >
+            <ChevronDown :size="11" :stroke-width="2.2" />
+          </button>
+        </div>
         <button
           v-if="!activeFile"
           type="button"
@@ -901,6 +1007,32 @@ onBeforeUnmount(() => {
     </template>
   </aside>
 
+  <!-- 拉取远端更新菜单 -->
+  <Teleport to="body">
+    <div
+      v-if="pullMenuOpen"
+      class="tl-pull-menu"
+      :style="{ left: `${pullMenuPos.left}px`, top: `${pullMenuPos.top}px` }"
+      @mousedown.stop
+    >
+      <div class="tl-pull-menu-title">拉取远端更新到本地</div>
+      <button type="button" class="tl-pull-menu-item" @click="pickPull('current')">
+        <GitBranch :size="12" :stroke-width="2.2" />
+        <span class="tl-pull-menu-text">
+          <span class="tl-pull-menu-label">拉取当前分支</span>
+          <span class="tl-pull-menu-hint">{{ branchLabel || '—' }} · 从上游合并到本地</span>
+        </span>
+      </button>
+      <button type="button" class="tl-pull-menu-item" @click="pickPull('all')">
+        <CloudDownload :size="12" :stroke-width="2.2" />
+        <span class="tl-pull-menu-text">
+          <span class="tl-pull-menu-label">拉取全部分支</span>
+          <span class="tl-pull-menu-hint">获取所有远端更新并快进本地分支</span>
+        </span>
+      </button>
+    </div>
+  </Teleport>
+
   <!-- 悬停提交详情卡片 -->
   <Teleport to="body">
     <div
@@ -1035,6 +1167,129 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 2px;
   flex-shrink: 0;
+}
+
+.tl-pull {
+  display: inline-flex;
+  align-items: center;
+  height: 26px;
+  margin-right: 2px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--bg-subtle);
+  overflow: hidden;
+  transition: border-color 0.12s, background 0.12s;
+}
+
+.tl-pull:hover:not(.disabled) {
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+}
+
+.tl-pull.disabled {
+  opacity: 0.55;
+}
+
+.tl-pull-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 100%;
+  padding: 0 6px 0 7px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  transition: color 0.12s;
+}
+
+.tl-pull-btn:hover:not(:disabled),
+.tl-pull-caret:hover:not(:disabled) {
+  color: var(--accent-strong);
+}
+
+.tl-pull-caret {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 100%;
+  border-left: 1px solid var(--border);
+  color: var(--text-faint);
+  transition: color 0.12s;
+}
+
+.tl-pull-btn:disabled,
+.tl-pull-caret:disabled {
+  cursor: default;
+}
+
+.tl-pull-menu {
+  position: fixed;
+  z-index: 1100;
+  width: 252px;
+  padding: 6px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  border-radius: 11px;
+  box-shadow: var(--shadow-pop);
+  color: var(--text);
+  font-size: 12.5px;
+  text-align: left;
+}
+
+.tl-pull-menu-title {
+  padding: 3px 6px 5px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--text-muted);
+  user-select: none;
+}
+
+.tl-pull-menu-item {
+  width: 100%;
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  padding: 6px 7px;
+  border-radius: 7px;
+  text-align: left;
+  color: var(--text-secondary);
+  transition: background 0.1s, color 0.1s;
+}
+
+.tl-pull-menu-item:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.tl-pull-menu-item svg {
+  flex-shrink: 0;
+  margin-top: 1px;
+  color: var(--text-muted);
+}
+
+.tl-pull-menu-text {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.tl-pull-menu-label {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text);
+}
+
+.tl-pull-menu-hint {
+  max-width: 205px;
+  font-size: 11px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .tl-icon-btn {

@@ -10,6 +10,7 @@ import type {
   GitChanges,
   GitLog,
   GitLogScope,
+  GitPullScope,
   GitStatus,
   ImageAttachment,
   ModelOption,
@@ -956,8 +957,16 @@ export async function checkoutBranch(workspaceId: string, branch: string): Promi
 export async function commitWorkspaceChanges(workspaceId: string, push: boolean): Promise<boolean> {
   try {
     const res = await window.api.commitChanges(workspaceId, push)
-    if (res.pushed) {
-      const detail = res.hash ? `已提交并推送 ${res.hash}` : `已推送 ${res.branch}`
+    if (res.pulledOnly) {
+      showToast(res.message || '已拉取远端更新')
+    } else if (res.pushed) {
+      const detail = res.autoPulled
+        ? res.hash
+          ? `已合并远端更新并推送 ${res.hash}`
+          : `已合并远端更新并推送 ${res.branch}`
+        : res.hash
+          ? `已提交并推送 ${res.hash}`
+          : `已推送 ${res.branch}`
       showToast(res.message ? `${detail}：${res.message}` : detail)
     } else {
       showToast(`已提交 ${res.hash}：${res.message}`)
@@ -972,6 +981,27 @@ export async function commitWorkspaceChanges(workspaceId: string, push: boolean)
       void loadGitChanges(workspaceId, true)
     }
     refreshGitLogIfVisible(workspaceId)
+  }
+}
+
+/** Git 时间线：拉取远端更新到本地（current 当前分支；all 全部分支） */
+export async function pullGitRemote(workspaceId: string, scope: GitPullScope): Promise<boolean> {
+  try {
+    const res = await window.api.pullGitRemote(workspaceId, scope)
+    showToast(res.summary)
+    const ok = !res.conflict && res.branches.every((b) => b.status !== 'failed')
+    return ok
+  } catch (err) {
+    showToast(`拉取失败：${cleanErrorMessage(err)}`)
+    return false
+  } finally {
+    await loadGitStatus(workspaceId, true)
+    if (state.gitChanges[workspaceId] || state.sourceControlOpen) {
+      void loadGitChanges(workspaceId, true)
+    }
+    if (state.gitTimelineOpen && activeWorkspace.value?.id === workspaceId) {
+      void loadGitLog(workspaceId, { force: true })
+    }
   }
 }
 

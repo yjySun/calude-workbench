@@ -244,6 +244,17 @@ const branchLabel = computed<string>(() => {
 
 const dirty = computed<boolean>(() => Boolean(git.value?.dirty))
 const ahead = computed<number>(() => git.value?.ahead ?? 0)
+const behind = computed<number>(() => git.value?.behind ?? 0)
+
+const pushTitle = computed<string>(() => {
+  if (dirty.value && behind.value > 0) return '暂存全部改动、提交并推送（自动合并远端领先的提交）'
+  if (dirty.value) return '暂存全部改动、提交并推送'
+  if (ahead.value > 0 && behind.value > 0)
+    return `合并远端领先的 ${behind.value} 个提交并推送本地 ${ahead.value} 个提交`
+  if (ahead.value > 0) return `推送本地领先的 ${ahead.value} 个提交`
+  if (behind.value > 0) return `拉取远端领先的 ${behind.value} 个提交`
+  return '没有可提交或推送的改动'
+})
 
 function baseName(path: string): string {
   const idx = path.lastIndexOf('/')
@@ -855,8 +866,8 @@ onBeforeUnmount(() => {
         <button
           type="button"
           class="sc-commit-btn primary"
-          :disabled="commitBusy !== null || (!dirty && ahead === 0)"
-          title="暂存全部改动、提交并推送"
+          :disabled="commitBusy !== null || (!dirty && ahead === 0 && behind === 0)"
+          :title="pushTitle"
           @click="runCommit(true)"
         >
           <Loader2 v-if="commitBusy === 'push'" :size="13" class="spin" />

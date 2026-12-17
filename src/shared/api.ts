@@ -83,6 +83,11 @@ export interface ElectronApi {
   discardGitPaths(workspaceId: string, paths: string[]): Promise<void>
   checkoutBranch(workspaceId: string, branch: string): Promise<void>
   commitChanges(workspaceId: string, push: boolean): Promise<import('./types').GitCommitResult>
+  /** Git 时间线：拉取远程更新到本地（current：当前分支，all：全部分支） */
+  pullGitRemote(
+    workspaceId: string,
+    scope: import('./types').GitPullScope
+  ): Promise<import('./types').GitPullResult>
   /** Git 时间线：分页获取提交历史 */
   getGitLog(
     workspaceId: string,

@@ -127,6 +127,8 @@ export interface GitStatus {
   changedFiles: number
   /** 本地领先上游远程的提交数（无上游时为 0） */
   ahead: number
+  /** 上游远程领先本地的提交数（无上游或未 fetch 时可能为 0） */
+  behind: number
 }
 
 /** 单个改动文件的状态 */
@@ -189,6 +191,41 @@ export interface GitCommitResult {
   pushed: boolean
   /** 本次提交的文件数量 */
   files: number
+  /** 推送前远程有新提交，已自动拉取合并后再推送 */
+  autoPulled?: boolean
+  /** 本次没有新提交，只拉取了远程更新（本地没有领先提交、仅落后远程） */
+  pulledOnly?: boolean
+}
+
+/** Git 时间线拉取范围：current 当前分支；all 全部分支 */
+export type GitPullScope = 'current' | 'all'
+
+export type GitPullBranchStatus = 'updated' | 'up-to-date' | 'skipped' | 'conflict' | 'failed'
+
+/** 单个分支的拉取结果 */
+export interface GitPullBranchOutcome {
+  branch: string
+  status: GitPullBranchStatus
+  /** 拉取前落后上游的提交数 */
+  behind?: number
+  /** 额外说明（例如跳过原因或失败详情） */
+  message?: string
+}
+
+/** 拉取远程更新的结果 */
+export interface GitPullResult {
+  scope: GitPullScope
+  /** 是否执行了 fetch 所有远程 */
+  fetched: boolean
+  /** 当前分支名；detached HEAD 时为 null */
+  current: string | null
+  branches: GitPullBranchOutcome[]
+  /** 是否有本地分支被更新 */
+  updated: boolean
+  /** 是否有分支产生冲突，需要解决后提交 */
+  conflict: boolean
+  /** 可直接展示给用户的汇总文案 */
+  summary: string
 }
 
 /** Git 时间线：提交上的引用（HEAD、本地分支、远程分支、标签） */

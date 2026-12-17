@@ -11,14 +11,31 @@ const git = computed(() => state.git[props.workspaceId])
 const dirty = computed(() => Boolean(git.value?.dirty))
 const changedFiles = computed(() => git.value?.changedFiles ?? 0)
 const ahead = computed(() => git.value?.ahead ?? 0)
+const behind = computed(() => git.value?.behind ?? 0)
 
 const canCommit = computed(() => dirty.value && busy.value === null)
-const canPush = computed(() => (dirty.value || ahead.value > 0) && busy.value === null)
+const canPush = computed(
+  () => (dirty.value || ahead.value > 0 || behind.value > 0) && busy.value === null
+)
+
+const infoText = computed(() => {
+  const g = git.value
+  if (!g) return ''
+  const parts: string[] = []
+  if (dirty.value) parts.push(`${changedFiles.value} 个文件有未提交改动`)
+  if (ahead.value > 0) parts.push(`领先远程 ${ahead.value} 个提交`)
+  if (behind.value > 0) parts.push(`远程领先 ${behind.value} 个提交`)
+  return parts.length > 0 ? parts.join(' · ') : '工作区干净'
+})
 
 const pushTitle = computed(() => {
   if (busy.value) return '正在处理，请稍候'
+  if (dirty.value && behind.value > 0) return '提交所有改动，自动合并远程领先的提交并推送'
   if (dirty.value) return '提交所有改动并推送到远程'
+  if (ahead.value > 0 && behind.value > 0)
+    return `合并远程领先的 ${behind.value} 个提交并推送本地 ${ahead.value} 个提交`
   if (ahead.value > 0) return `推送本地领先的 ${ahead.value} 个提交`
+  if (behind.value > 0) return `拉取远程领先的 ${behind.value} 个提交`
   return '没有可提交或推送的改动'
 })
 
@@ -51,9 +68,7 @@ onMounted(refresh)
   <div v-if="git?.isGit" class="commit-bar">
     <div class="commit-bar-info">
       <GitCommitHorizontal :size="14" :stroke-width="2" class="commit-bar-icon" />
-      <span v-if="dirty" class="commit-bar-text dirty">{{ changedFiles }} 个文件有未提交改动</span>
-      <span v-else-if="ahead > 0" class="commit-bar-text">领先远程 {{ ahead }} 个提交</span>
-      <span v-else class="commit-bar-text">工作区干净</span>
+      <span class="commit-bar-text" :class="{ dirty }">{{ infoText }}</span>
     </div>
     <div class="commit-bar-actions">
       <button

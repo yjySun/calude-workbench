@@ -40,6 +40,9 @@ import type {
   GitLog,
   GitLogOptions,
   GitLogScope,
+  GitPullBranchOutcome,
+  GitPullResult,
+  GitPullScope,
   GitStatus,
   ImageAttachment,
   InitData,
@@ -547,7 +550,8 @@ async function readGitStatus(workspacePath: string): Promise<GitStatus> {
     branches: [],
     dirty: false,
     changedFiles: 0,
-    ahead: 0
+    ahead: 0,
+    behind: 0
   }
   if (!fs.existsSync(workspacePath)) return notGit
   const runGit = async (args: string[]): Promise<string> => {
@@ -605,10 +609,15 @@ async function readGitStatus(workspacePath: string): Promise<GitStatus> {
   }
 
   let ahead = 0
+  let behind = 0
   try {
-    ahead = Number(await runGit(['rev-list', '--count', '@{upstream}..HEAD'])) || 0
+    const counts = await runGit(['rev-list', '--left-right', '--count', 'HEAD...@{upstream}'])
+    const [aheadRaw, behindRaw] = counts.split(/\s+/)
+    ahead = Number(aheadRaw) || 0
+    behind = Number(behindRaw) || 0
   } catch {
     ahead = 0
+    behind = 0
   }
 
   return {
@@ -618,7 +627,8 @@ async function readGitStatus(workspacePath: string): Promise<GitStatus> {
     branches,
     dirty: changedFiles > 0,
     changedFiles,
-    ahead
+    ahead,
+    behind
   }
 }
 
@@ -793,7 +803,7 @@ async function currentBranchName(workspacePath: string): Promise<string | null> 
   }
 }
 
-async function hasUpstreamBranch(workspacePath: string): Promise<boolean> {
+async function getUpstreamName(workspacePath: string): Promise<string | null> {
   try {
     const upstream = (
       await execGit(workspacePath, [
@@ -803,15 +813,159 @@ async function hasUpstreamBranch(workspacePath: string): Promise<boolean> {
         '@{upstream}'
       ])
     ).trim()
-    return Boolean(upstream)
+    return upstream || null
+  } catch {
+    return null
+  }
+}
+
+async function hasUpstreamBranch(workspacePath: string): Promise<boolean> {
+  return Boolean(await getUpstreamName(workspacePath))
+}
+
+async function preferredRemote(workspacePath: string): Promise<string | null> {
+  try {
+    const remotes = (await execGit(workspacePath, ['remote'], 5000))
+      .split('\n')
+      .map((line) => line.trim())
+      .filter(Boolean)
+    if (remotes.includes('origin')) return 'origin'
+    return remotes[0] ?? null
+  } catch {
+    return null
+  }
+}
+
+async function countUpstreamDelta(workspacePath: string): Promise<{ ahead: number; behind: number }> {
+  try {
+    const out = (
+      await execGit(workspacePath, ['rev-list', '--left-right', '--count', 'HEAD...@{upstream}'], 5000)
+    ).trim()
+    const [aheadRaw, behindRaw] = out.split(/\s+/)
+    return { ahead: Number(aheadRaw) || 0, behind: Number(behindRaw) || 0 }
+  } catch {
+    return { ahead: 0, behind: 0 }
+  }
+}
+
+/** 推送被拒绝是否因为远端有新提交（non-fast-forward / fetch first） */
+function isNonFastForwardPushError(err: unknown): boolean {
+  const raw = err as { stderr?: string; stdout?: string; message?: string }
+  const text = [raw?.stderr, raw?.stdout, raw?.message].filter(Boolean).join('\n')
+  return /\[rejected\]|Updates were rejected because|\(fetch first\)|\(non-fast-forward\)|tip of your current branch is behind|remote contains work that you do not have|更新被拒绝/i.test(
+    text
+  )
+}
+
+function isConflictDetail(detail: string): boolean {
+  return /CONFLICT|could not apply|Automatic merge failed|Merge conflict|Resolve all conflicts/i.test(
+    detail
+  )
+}
+
+async function hasUnmergedConflicts(workspacePath: string): Promise<boolean> {
+  try {
+    const out = await execGit(workspacePath, ['diff', '--name-only', '--diff-filter=U'], 5000)
+    return out.trim().length > 0
   } catch {
     return false
+  }
+}
+
+async function abortRebaseQuietly(workspacePath: string): Promise<void> {
+  try {
+    await execGit(workspacePath, ['rebase', '--abort'], 10_000)
+  } catch {
+    // 没有进行中的 rebase 时忽略
+  }
+}
+
+async function abortMergeQuietly(workspacePath: string): Promise<void> {
+  try {
+    await execGit(workspacePath, ['merge', '--abort'], 10_000)
+  } catch {
+    // 没有进行中的 merge 时忽略
   }
 }
 
 async function pushCurrentBranch(workspacePath: string): Promise<void> {
   const hasUpstream = await hasUpstreamBranch(workspacePath)
   await execGit(workspacePath, hasUpstream ? ['push'] : ['push', '-u', 'origin', 'HEAD'], 120_000)
+}
+
+/**
+ * 推送当前分支；如果远端有领先提交导致被拒绝（non-fast-forward），
+ * 自动拉取（rebase）合并远端更新后重试一次。参考 VS Code：先同步再推送。
+ * 发生冲突时会中止 rebase，保留本地提交并抛出明确错误。
+ */
+async function pushCurrentBranchWithSync(
+  workspacePath: string
+): Promise<{ autoPulled: boolean }> {
+  try {
+    await pushCurrentBranch(workspacePath)
+    return { autoPulled: false }
+  } catch (err) {
+    if (!isNonFastForwardPushError(err)) {
+      throw new Error(gitErrorDetail(err, 'git push 执行失败'))
+    }
+  }
+
+  const branch = await currentBranchName(workspacePath)
+  const upstream = await getUpstreamName(workspacePath)
+  if (branch && upstream) {
+    try {
+      // 本地提交已经在 HEAD 上，rebase 到上游最新提交之上
+      await execGit(workspacePath, ['pull', '--rebase'], 120_000)
+    } catch (err) {
+      await abortRebaseQuietly(workspacePath)
+      const detail = gitErrorDetail(err, 'git pull --rebase 执行失败')
+      if (isConflictDetail(detail) || (await hasUnmergedConflicts(workspacePath))) {
+        throw new Error(
+          `远端有新提交，自动合并时发生冲突，已保留本地提交；请手动拉取并解决冲突后再推送（${detail}）`
+        )
+      }
+      throw new Error(`远端有新提交，自动拉取失败：${detail}`)
+    }
+  } else {
+    // 未设置上游（例如首次 push -u 时远端已有同名分支）
+    const remote = await preferredRemote(workspacePath)
+    if (!branch || !remote) {
+      throw new Error('推送被拒绝：远端分支有更新，但当前分支未设置上游，无法自动合并')
+    }
+    try {
+      await execGit(
+        workspacePath,
+        ['fetch', remote, `+refs/heads/${branch}:refs/remotes/${remote}/${branch}`],
+        120_000
+      )
+      await execGit(
+        workspacePath,
+        ['rev-parse', '--verify', '--quiet', `refs/remotes/${remote}/${branch}`],
+        5000
+      )
+    } catch {
+      throw new Error(`推送被拒绝，且无法获取远端分支 ${remote}/${branch}`)
+    }
+    try {
+      await execGit(workspacePath, ['rebase', `${remote}/${branch}`], 120_000)
+    } catch (err) {
+      await abortRebaseQuietly(workspacePath)
+      const detail = gitErrorDetail(err, 'git rebase 执行失败')
+      if (isConflictDetail(detail) || (await hasUnmergedConflicts(workspacePath))) {
+        throw new Error(
+          `远端有新提交，自动合并时发生冲突，已保留本地提交；请手动拉取并解决冲突后再推送（${detail}）`
+        )
+      }
+      throw new Error(`远端有新提交，自动合并失败：${detail}`)
+    }
+  }
+
+  try {
+    await pushCurrentBranch(workspacePath)
+  } catch (err) {
+    throw new Error(`已自动合并远端更新，但重新推送失败：${gitErrorDetail(err, 'git push 执行失败')}`)
+  }
+  return { autoPulled: true }
 }
 
 async function commitWorkspace(workspacePath: string, push: boolean): Promise<GitCommitResult> {
@@ -823,16 +977,45 @@ async function commitWorkspace(workspacePath: string, push: boolean): Promise<Gi
 
   if (entries.length === 0) {
     if (!push) throw new Error('没有可提交的变更')
-    if ((await hasUpstreamBranch(workspacePath)) && status.ahead === 0) {
+    const hasUpstream = await hasUpstreamBranch(workspacePath)
+    const delta = hasUpstream ? await countUpstreamDelta(workspacePath) : { ahead: 0, behind: 0 }
+    const branch = status.current ?? (await currentBranchName(workspacePath)) ?? 'HEAD'
+    if (hasUpstream && delta.ahead === 0 && delta.behind === 0) {
       throw new Error('没有可提交的变更，当前分支已与远程同步')
     }
-    const branch = status.current ?? (await currentBranchName(workspacePath)) ?? 'HEAD'
-    try {
-      await pushCurrentBranch(workspacePath)
-    } catch (err) {
-      throw new Error(`推送失败：${gitErrorDetail(err, 'git push 执行失败')}`)
+    if (hasUpstream && delta.ahead === 0 && delta.behind > 0) {
+      // 本地没有领先提交、仅落后远端：拉取远端更新
+      try {
+        await execGit(workspacePath, ['pull', '--ff-only'], 120_000)
+      } catch (err) {
+        const detail = gitErrorDetail(err, 'git pull 执行失败')
+        if (await hasUnmergedConflicts(workspacePath)) {
+          throw new Error(`拉取远端更新时发生冲突：${detail}`)
+        }
+        throw new Error(`拉取远端更新失败：${detail}`)
+      }
+      return {
+        hash: '',
+        branch,
+        message: `已拉取远端更新（${delta.behind} 个提交）`,
+        pushed: false,
+        pulledOnly: true,
+        files: 0
+      }
     }
-    return { hash: '', branch, message: '', pushed: true, files: 0 }
+    try {
+      const sync = await pushCurrentBranchWithSync(workspacePath)
+      return {
+        hash: '',
+        branch,
+        message: '',
+        pushed: true,
+        files: 0,
+        ...(sync.autoPulled ? { autoPulled: true } : {})
+      }
+    } catch (err) {
+      throw new Error(`推送失败：${err instanceof Error ? err.message : gitErrorDetail(err, 'git push 执行失败')}`)
+    }
   }
 
   const changedPaths = entries.flatMap(parsePorcelainPaths)
@@ -870,16 +1053,352 @@ async function commitWorkspace(workspacePath: string, push: boolean): Promise<Gi
   }
   const hash = (await execGit(workspacePath, ['rev-parse', '--short', 'HEAD'])).trim()
   const branch = status.current ?? (await currentBranchName(workspacePath)) ?? 'HEAD'
+  let autoPulled = false
   if (push) {
     try {
-      await pushCurrentBranch(workspacePath)
+      const sync = await pushCurrentBranchWithSync(workspacePath)
+      autoPulled = sync.autoPulled
     } catch (err) {
-      throw new Error(
-        `已提交 ${hash}（${message}），但推送失败：${gitErrorDetail(err, 'git push 执行失败')}`
-      )
+      const detail =
+        err instanceof Error ? err.message : gitErrorDetail(err, 'git push 执行失败')
+      throw new Error(`已提交 ${hash}（${message}），但推送失败：${detail}`)
     }
   }
-  return { hash, branch, message, pushed: push, files: stagedFiles.length }
+  return {
+    hash,
+    branch,
+    message,
+    pushed: push,
+    files: stagedFiles.length,
+    ...(autoPulled ? { autoPulled: true } : {})
+  }
+}
+
+interface BranchUpstreamInfo {
+  remote: string
+  remoteBranch: string
+  ref: string
+}
+
+async function getBranchUpstream(
+  workspacePath: string,
+  branch: string
+): Promise<BranchUpstreamInfo | null> {
+  let ref = ''
+  try {
+    ref = (
+      await execGit(
+        workspacePath,
+        ['for-each-ref', '--format=%(upstream)', `refs/heads/${branch}`],
+        5000
+      )
+    ).trim()
+  } catch {
+    ref = ''
+  }
+  if (!ref) return null
+
+  let remote = ''
+  try {
+    remote = (
+      await execGit(workspacePath, ['config', '--get', `branch.${branch}.remote`], 5000)
+    ).trim()
+  } catch {
+    remote = ''
+  }
+  let merge = ''
+  try {
+    merge = (
+      await execGit(workspacePath, ['config', '--get', `branch.${branch}.merge`], 5000)
+    ).trim()
+  } catch {
+    merge = ''
+  }
+
+  let remoteBranch = merge.startsWith('refs/heads/') ? merge.slice('refs/heads/'.length) : ''
+  if (!remote && ref.startsWith('refs/remotes/')) {
+    const rest = ref.slice('refs/remotes/'.length)
+    const idx = rest.indexOf('/')
+    if (idx > 0) remote = rest.slice(0, idx)
+  }
+  if (!remoteBranch) {
+    if (remote && ref.startsWith(`refs/remotes/${remote}/`)) {
+      remoteBranch = ref.slice(`refs/remotes/${remote}/`.length)
+    } else if (ref.startsWith('refs/remotes/')) {
+      const rest = ref.slice('refs/remotes/'.length)
+      const idx = rest.indexOf('/')
+      remoteBranch = idx >= 0 ? rest.slice(idx + 1) : rest
+    } else {
+      remoteBranch = branch
+    }
+  }
+  return { remote, remoteBranch, ref }
+}
+
+async function revParseHead(workspacePath: string): Promise<string> {
+  try {
+    return (await execGit(workspacePath, ['rev-parse', 'HEAD'], 5000)).trim()
+  } catch {
+    return ''
+  }
+}
+
+/** 拉取当前分支持有的上游分支：fetch + merge（与 VS Code 默认 Pull 行为一致） */
+async function pullCurrentBranch(
+  workspacePath: string,
+  branch: string,
+  options: { fetched: boolean; strict: boolean }
+): Promise<GitPullBranchOutcome> {
+  const upstream = await getBranchUpstream(workspacePath, branch)
+  if (!upstream) {
+    if (options.strict) throw new Error(`当前分支 ${branch} 没有设置上游分支，无法拉取`)
+    return { branch, status: 'skipped', message: '未设置上游分支' }
+  }
+
+  if (!options.fetched && upstream.remote && upstream.remote !== '.') {
+    try {
+      await execGit(workspacePath, ['fetch', upstream.remote], 120_000)
+    } catch (err) {
+      const detail = gitErrorDetail(err, 'git fetch 执行失败')
+      if (options.strict) throw new Error(`获取远端更新失败：${detail}`)
+      return { branch, status: 'failed', message: detail }
+    }
+  }
+
+  try {
+    await execGit(workspacePath, ['rev-parse', '--verify', '--quiet', upstream.ref], 5000)
+  } catch {
+    return { branch, status: 'skipped', message: '上游分支不存在' }
+  }
+
+  let ahead = 0
+  let behind = 0
+  try {
+    const counts = (
+      await execGit(
+        workspacePath,
+        ['rev-list', '--left-right', '--count', `refs/heads/${branch}...${upstream.ref}`],
+        10_000
+      )
+    ).trim()
+    const [aheadRaw, behindRaw] = counts.split(/\s+/)
+    ahead = Number(aheadRaw) || 0
+    behind = Number(behindRaw) || 0
+  } catch {
+    ahead = 0
+    behind = 0
+  }
+
+  if (behind === 0) {
+    return {
+      branch,
+      status: 'up-to-date',
+      behind: 0,
+      ...(ahead > 0 ? { message: `本地领先上游 ${ahead} 个提交` } : {})
+    }
+  }
+
+  const beforeHead = await revParseHead(workspacePath)
+  try {
+    await execGit(workspacePath, ['merge', '--no-edit', upstream.ref], 120_000)
+  } catch (err) {
+    const detail = gitErrorDetail(err, 'git merge 执行失败')
+    if ((await hasUnmergedConflicts(workspacePath)) || isConflictDetail(detail)) {
+      // 保留冲突现场，用户可在源代码管理面板解决冲突后提交
+      return { branch, status: 'conflict', behind, message: detail }
+    }
+    await abortMergeQuietly(workspacePath)
+    return { branch, status: 'failed', behind, message: detail }
+  }
+  const afterHead = await revParseHead(workspacePath)
+  if (beforeHead && afterHead && beforeHead === afterHead) {
+    return { branch, status: 'up-to-date', behind: 0 }
+  }
+  return { branch, status: 'updated', behind }
+}
+
+/** 非当前分支只做快进更新，不产生合并提交；分叉或领先时跳过 */
+async function fastForwardLocalBranch(
+  workspacePath: string,
+  branch: string
+): Promise<GitPullBranchOutcome> {
+  if (!branch || branch.startsWith('-')) {
+    return { branch, status: 'skipped', message: '无效的分支名' }
+  }
+  const upstream = await getBranchUpstream(workspacePath, branch)
+  if (!upstream) return { branch, status: 'skipped', message: '未设置上游分支' }
+
+  try {
+    await execGit(workspacePath, ['rev-parse', '--verify', '--quiet', upstream.ref], 5000)
+  } catch {
+    return { branch, status: 'skipped', message: '上游分支不存在' }
+  }
+
+  let ahead = 0
+  let behind = 0
+  try {
+    const counts = (
+      await execGit(
+        workspacePath,
+        ['rev-list', '--left-right', '--count', `refs/heads/${branch}...${upstream.ref}`],
+        10_000
+      )
+    ).trim()
+    const [aheadRaw, behindRaw] = counts.split(/\s+/)
+    ahead = Number(aheadRaw) || 0
+    behind = Number(behindRaw) || 0
+  } catch {
+    return { branch, status: 'failed', message: '无法比较本地分支与上游' }
+  }
+
+  if (behind === 0) {
+    return {
+      branch,
+      status: 'up-to-date',
+      behind: 0,
+      ...(ahead > 0 ? { message: `本地领先上游 ${ahead} 个提交` } : {})
+    }
+  }
+  if (ahead > 0) {
+    return {
+      branch,
+      status: 'skipped',
+      behind,
+      message: `本地有 ${ahead} 个未合并提交，与上游已分叉`
+    }
+  }
+  try {
+    await execGit(
+      workspacePath,
+      ['merge-base', '--is-ancestor', `refs/heads/${branch}`, upstream.ref],
+      5000
+    )
+  } catch {
+    return { branch, status: 'skipped', behind, message: '无法快进到上游' }
+  }
+  try {
+    await execGit(workspacePath, ['branch', '-f', branch, upstream.ref], 10_000)
+  } catch (err) {
+    return { branch, status: 'failed', behind, message: gitErrorDetail(err, '更新分支失败') }
+  }
+  return { branch, status: 'updated', behind }
+}
+
+function summarizePullOutcomes(scope: GitPullScope, outcomes: GitPullBranchOutcome[]): string {
+  if (scope === 'current') {
+    const o = outcomes[0]
+    if (!o) return '没有可拉取的分支'
+    switch (o.status) {
+      case 'updated':
+        return `已拉取分支 ${o.branch}：更新 ${o.behind ?? 0} 个提交`
+      case 'up-to-date':
+        return o.message ? `分支 ${o.branch} 已是最新（${o.message}）` : `分支 ${o.branch} 已是最新`
+      case 'conflict':
+        return `拉取分支 ${o.branch} 时发生冲突，请解决冲突后再提交`
+      case 'failed':
+        return `拉取分支 ${o.branch} 失败：${o.message ?? '未知错误'}`
+      default:
+        return o.message ?? `分支 ${o.branch} 无需拉取`
+    }
+  }
+
+  const updated = outcomes.filter((o) => o.status === 'updated')
+  const conflicts = outcomes.filter((o) => o.status === 'conflict')
+  const failed = outcomes.filter((o) => o.status === 'failed')
+  const skipped = outcomes.filter((o) => o.status === 'skipped')
+  if (conflicts.length > 0) {
+    return `拉取全部分支时 ${conflicts[0].branch} 发生冲突，请解决冲突后再提交`
+  }
+  const parts: string[] = []
+  if (updated.length > 0) {
+    const names = updated.map((o) => o.branch)
+    const shown =
+      names.slice(0, 3).join('、') + (names.length > 3 ? ` 等 ${names.length} 个` : '')
+    const commits = updated.reduce((sum, o) => sum + (o.behind ?? 0), 0)
+    parts.push(`已更新 ${updated.length} 个分支：${shown}`)
+    if (commits > 0) parts.push(`共拉取 ${commits} 个提交`)
+  } else if (failed.length === 0) {
+    parts.push('已获取远端更新，所有本地分支已是最新')
+  }
+  if (failed.length > 0) {
+    const f = failed[0]
+    parts.push(`${f.branch} 更新失败${f.message ? `：${f.message}` : ''}`)
+    if (failed.length > 1) parts.push(`另有 ${failed.length - 1} 个分支失败`)
+  }
+  if (skipped.length > 0) parts.push(`${skipped.length} 个分支已跳过`)
+  return parts.join('，') || '拉取完成'
+}
+
+/** 拉取远端更新到本地：current 只拉取当前分支；all 先 fetch 全部远端并更新所有本地分支 */
+async function pullWorkspace(workspacePath: string, scope: GitPullScope): Promise<GitPullResult> {
+  const status = await readGitStatus(workspacePath)
+  if (!status.isGit) throw new Error('该目录不是 git 仓库')
+  const current = await currentBranchName(workspacePath)
+
+  if (scope !== 'all') {
+    if (!current) throw new Error('当前处于分离 HEAD 状态，无法拉取当前分支')
+    const outcome = await pullCurrentBranch(workspacePath, current, {
+      fetched: false,
+      strict: true
+    })
+    return {
+      scope: 'current',
+      fetched: false,
+      current,
+      branches: [outcome],
+      updated: outcome.status === 'updated',
+      conflict: outcome.status === 'conflict',
+      summary: summarizePullOutcomes('current', [outcome])
+    }
+  }
+
+  const remotes = (await execGit(workspacePath, ['remote'], 5000))
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean)
+  if (remotes.length === 0) throw new Error('该仓库没有配置远端仓库')
+  try {
+    await execGit(workspacePath, ['fetch', '--all', '--prune', '--tags'], 120_000)
+  } catch (err) {
+    throw new Error(`获取远端更新失败：${gitErrorDetail(err, 'git fetch 执行失败')}`)
+  }
+
+  const branchesRaw = await execGit(
+    workspacePath,
+    ['for-each-ref', '--format=%(refname:short)', 'refs/heads'],
+    10_000
+  )
+  const branches = branchesRaw
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean)
+  const outcomes: GitPullBranchOutcome[] = []
+  let conflict = false
+  for (const branch of branches) {
+    if (conflict) {
+      outcomes.push({
+        branch,
+        status: 'skipped',
+        message: '存在未解决的冲突，已暂停其余分支更新'
+      })
+      continue
+    }
+    const outcome =
+      branch === current
+        ? await pullCurrentBranch(workspacePath, branch, { fetched: true, strict: false })
+        : await fastForwardLocalBranch(workspacePath, branch)
+    outcomes.push(outcome)
+    if (outcome.status === 'conflict') conflict = true
+  }
+  return {
+    scope: 'all',
+    fetched: true,
+    current,
+    branches: outcomes,
+    updated: outcomes.some((o) => o.status === 'updated'),
+    conflict,
+    summary: summarizePullOutcomes('all', outcomes)
+  }
 }
 
 function mapGitStatusCode(code: string): GitChangeStatus | null {
@@ -2007,7 +2526,8 @@ function registerIpc(): void {
         branches: [],
         dirty: false,
         changedFiles: 0,
-        ahead: 0
+        ahead: 0,
+        behind: 0
       })
     }
   })
@@ -2065,6 +2585,14 @@ function registerIpc(): void {
     'git:commit',
     ({ }, payload: { workspaceId: string; push?: boolean }): Promise<GitCommitResult> => {
       return commitWorkspace(getWorkspacePath(payload.workspaceId), Boolean(payload.push))
+    }
+  )
+
+  ipcMain.handle(
+    'git:pull',
+    ({ }, payload: { workspaceId: string; scope?: GitPullScope }): Promise<GitPullResult> => {
+      const scope: GitPullScope = payload?.scope === 'all' ? 'all' : 'current'
+      return pullWorkspace(getWorkspacePath(payload.workspaceId), scope)
     }
   )
 
