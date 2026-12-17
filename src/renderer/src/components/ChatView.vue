@@ -14,7 +14,7 @@ import {
   toggleSourceControl,
   toggleTerminalPanel
 } from '../store'
-import type { Block, ChatMessage } from '@shared/types'
+import type { Block, ChatMessage, ToolUseBlock } from '@shared/types'
 import MessageItem from './MessageItem.vue'
 import MessageRail from './MessageRail.vue'
 import ChatSearch from './ChatSearch.vue'
@@ -83,6 +83,7 @@ function messageHasVisibleContent(message: ChatMessage): boolean {
 interface TurnStatusInfo {
   phase: 'waiting' | 'tool' | 'processing' | 'writing'
   toolName?: string
+  toolCount?: number
   startedAt?: number
   showAvatar: boolean
 }
@@ -104,14 +105,29 @@ const turnStatus = computed<TurnStatusInfo | null>(() => {
   const startedAt = lastUserIdx >= 0 ? list[lastUserIdx].createdAt : undefined
   let lastAssistant: ChatMessage | null = null
   let hasVisible = false
+  const runningTools: ToolUseBlock[] = []
   for (let i = lastUserIdx + 1; i < list.length; i++) {
     const msg = list[i]
     if (msg.role !== 'assistant') continue
     lastAssistant = msg
     if (messageHasVisibleContent(msg)) hasVisible = true
+    for (const block of msg.blocks) {
+      if (block.type === 'tool_use' && block.status === 'running') runningTools.push(block)
+    }
   }
   if (!lastAssistant || !hasVisible) {
     return { phase: 'waiting', startedAt, showAvatar: true }
+  }
+  // 多个工具 / 子 agent 并行时，只要还有未完成的就展示执行中状态
+  // （不能只看最后一个块：排在前面的子 agent 可能仍在运行）
+  if (runningTools.length > 0) {
+    return {
+      phase: 'tool',
+      toolName: runningTools[runningTools.length - 1].name,
+      toolCount: runningTools.length,
+      startedAt,
+      showAvatar: false
+    }
   }
   const lastBlock = lastAssistant.blocks[lastAssistant.blocks.length - 1]
   if (!lastBlock) return { phase: 'waiting', startedAt, showAvatar: false }
@@ -122,9 +138,6 @@ const turnStatus = computed<TurnStatusInfo | null>(() => {
   if (lastBlock.type === 'thinking') {
     if (lastBlock.thinking.trim().length > 0) return null
     return { phase: 'writing', startedAt, showAvatar: false }
-  }
-  if (lastBlock.status === 'running') {
-    return { phase: 'tool', toolName: lastBlock.name, startedAt, showAvatar: false }
   }
   return { phase: 'processing', startedAt, showAvatar: false }
 })
@@ -501,6 +514,7 @@ function useExample(text: string): void {
               v-if="turnStatus"
               :phase="turnStatus.phase"
               :tool-name="turnStatus.toolName"
+              :tool-count="turnStatus.toolCount"
               :started-at="turnStatus.startedAt"
               :show-avatar="turnStatus.showAvatar"
             />

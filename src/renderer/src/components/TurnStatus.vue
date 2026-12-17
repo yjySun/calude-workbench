@@ -7,6 +7,7 @@ const props = withDefaults(
     phase: 'waiting' | 'tool' | 'processing' | 'writing'
     startedAt?: number
     toolName?: string
+    toolCount?: number
     showAvatar?: boolean
   }>(),
   { showAvatar: true }
@@ -83,7 +84,16 @@ function toolAction(name: string): string {
 }
 
 const label = computed<string>(() => {
-  if (props.phase === 'tool') return `正在${toolAction(props.toolName ?? '')}`
+  if (props.phase === 'tool') {
+    const name = props.toolName ?? ''
+    const count = props.toolCount ?? 1
+    const isSubagent = name === 'Task' || name === 'Agent'
+    if (count > 1) {
+      return isSubagent ? `正在处理 ${count} 个子任务` : `正在执行 ${count} 个工具`
+    }
+    if (isSubagent) return '正在处理子任务'
+    return `正在${toolAction(name)}`
+  }
   if (props.phase === 'processing') return '正在整理结果'
   if (props.phase === 'writing') return '正在生成回复'
   let text = WAITING_LABELS[0].text
