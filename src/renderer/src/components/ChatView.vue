@@ -14,12 +14,14 @@ import {
   toggleSourceControl,
   toggleTerminalPanel
 } from '../store'
+import type { Block, ChatMessage } from '@shared/types'
 import MessageItem from './MessageItem.vue'
 import MessageRail from './MessageRail.vue'
 import ChatSearch from './ChatSearch.vue'
 import Composer from './Composer.vue'
 import QuestionPanel from './QuestionPanel.vue'
 import BranchSwitcher from './BranchSwitcher.vue'
+import TurnStatus from './TurnStatus.vue'
 
 const scroller = ref<HTMLDivElement | null>(null)
 let stickToBottom = true
@@ -66,6 +68,66 @@ const streamingIndex = computed(() => {
 const showWelcome = computed(
   () => Boolean(activeSession.value) && messageList.value.length === 0
 )
+
+function blockHasVisibleContent(block: Block): boolean {
+  if (block.type === 'text') return block.text.trim().length > 0
+  if (block.type === 'thinking') return block.thinking.trim().length > 0
+  return true
+}
+
+function messageHasVisibleContent(message: ChatMessage): boolean {
+  if (message.isError || message.errorText) return true
+  return message.blocks.some(blockHasVisibleContent)
+}
+
+interface TurnStatusInfo {
+  phase: 'waiting' | 'tool' | 'processing' | 'writing'
+  toolName?: string
+  startedAt?: number
+  showAvatar: boolean
+}
+
+// 运行中但暂时没有可见输出时，在消息流末尾展示等待/执行状态，避免看起来像卡住
+const turnStatus = computed<TurnStatusInfo | null>(() => {
+  if (!activeRunning.value) return null
+  if (activeQuestion.value) return null
+  const sid = state.activeSessionId
+  if (sid && state.permissions.some((p) => p.sessionId === sid)) return null
+  const list = messageList.value
+  let lastUserIdx = -1
+  for (let i = list.length - 1; i >= 0; i--) {
+    if (list[i].role === 'user') {
+      lastUserIdx = i
+      break
+    }
+  }
+  const startedAt = lastUserIdx >= 0 ? list[lastUserIdx].createdAt : undefined
+  let lastAssistant: ChatMessage | null = null
+  let hasVisible = false
+  for (let i = lastUserIdx + 1; i < list.length; i++) {
+    const msg = list[i]
+    if (msg.role !== 'assistant') continue
+    lastAssistant = msg
+    if (messageHasVisibleContent(msg)) hasVisible = true
+  }
+  if (!lastAssistant || !hasVisible) {
+    return { phase: 'waiting', startedAt, showAvatar: true }
+  }
+  const lastBlock = lastAssistant.blocks[lastAssistant.blocks.length - 1]
+  if (!lastBlock) return { phase: 'waiting', startedAt, showAvatar: false }
+  if (lastBlock.type === 'text') {
+    if (lastBlock.text.trim().length > 0) return null
+    return { phase: 'writing', startedAt, showAvatar: false }
+  }
+  if (lastBlock.type === 'thinking') {
+    if (lastBlock.thinking.trim().length > 0) return null
+    return { phase: 'writing', startedAt, showAvatar: false }
+  }
+  if (lastBlock.status === 'running') {
+    return { phase: 'tool', toolName: lastBlock.name, startedAt, showAvatar: false }
+  }
+  return { phase: 'processing', startedAt, showAvatar: false }
+})
 
 // 用一个轻量指纹跟踪最后一条消息的变化，驱动流式输出时的自动滚动
 const activityKey = computed<string>(() => {
@@ -425,13 +487,22 @@ function useExample(text: string): void {
       <div v-else class="messages-area">
         <div ref="scroller" class="messages-scroll" @scroll="onScroll">
           <div class="messages-inner">
-            <MessageItem
-              v-for="(msg, idx) in messageList"
-              :key="msg.id"
-              :data-message-id="msg.id"
-              :message="msg"
-              :streaming="idx === streamingIndex"
-              @resent="onSent"
+            <template v-for="(msg, idx) in messageList" :key="msg.id">
+              <!-- 尚无可见内容的流式助手消息不单独渲染，由下方 TurnStatus 统一展示等待状态 -->
+              <MessageItem
+                v-if="!(idx === streamingIndex && !messageHasVisibleContent(msg))"
+                :data-message-id="msg.id"
+                :message="msg"
+                :streaming="idx === streamingIndex"
+                @resent="onSent"
+              />
+            </template>
+            <TurnStatus
+              v-if="turnStatus"
+              :phase="turnStatus.phase"
+              :tool-name="turnStatus.toolName"
+              :started-at="turnStatus.startedAt"
+              :show-avatar="turnStatus.showAvatar"
             />
             <QuestionPanel
               v-if="activeQuestion"

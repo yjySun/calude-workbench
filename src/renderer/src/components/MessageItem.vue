@@ -22,6 +22,7 @@ import {
 import ImageViewer from './ImageViewer.vue'
 import Markdown from './Markdown.vue'
 import ToolCard from './ToolCard.vue'
+import { formatMessageFullTime, formatMessageTime } from '../time'
 
 const props = defineProps<{
   message: ChatMessage
@@ -35,6 +36,9 @@ const copied = ref(false)
 const previewSrc = ref('')
 
 const isUser = computed(() => props.message.role === 'user')
+
+const userTime = computed(() => formatMessageTime(props.message.createdAt))
+const userTimeFull = computed(() => formatMessageFullTime(props.message.createdAt))
 
 const userImages = computed(() => props.message.images ?? [])
 const userFiles = computed(() => props.message.files ?? [])
@@ -162,74 +166,77 @@ async function resendMessage(): Promise<void> {
 <template>
   <div class="message" :class="isUser ? 'user' : 'assistant'">
     <template v-if="isUser">
-      <div class="user-row">
-        <div class="user-actions">
-          <button
-            v-if="userText.trim().length > 0"
-            class="user-action-btn"
-            title="复制问题"
-            @click="copyUserText"
-          >
-            <Check v-if="copied" :size="13" />
-            <Copy v-else :size="13" />
-          </button>
-          <button
-            v-if="userText.trim().length > 0 || userImages.length > 0 || userFiles.length > 0"
-            class="user-action-btn"
-            :class="{ disabled: !canResend }"
-            :title="activeRunning ? '当前对话执行中，完成后可重新发送' : '重新发送'"
-            @click="resendMessage"
-          >
-            <Loader2 v-if="resending" :size="13" class="spin" />
-            <RotateCcw v-else :size="13" />
-          </button>
-        </div>
-        <div
-          class="user-bubble"
-          :class="{ 'with-attachments': userImages.length > 0 || userFiles.length > 0 }"
-        >
-          <div v-if="userImages.length > 0" class="user-images">
+      <div class="user-main">
+        <span v-if="userTime" class="user-time" :title="userTimeFull">{{ userTime }}</span>
+        <div class="user-row">
+          <div class="user-actions">
             <button
-              v-for="img in userImages"
-              :key="img.id"
-              type="button"
-              class="user-image-btn"
-              title="点击预览图片"
-              @click="previewSrc = img.dataUrl"
+              v-if="userText.trim().length > 0"
+              class="user-action-btn"
+              title="复制问题"
+              @click="copyUserText"
             >
-              <img :src="img.dataUrl" :alt="img.name || '图片'" />
+              <Check v-if="copied" :size="13" />
+              <Copy v-else :size="13" />
+            </button>
+            <button
+              v-if="userText.trim().length > 0 || userImages.length > 0 || userFiles.length > 0"
+              class="user-action-btn"
+              :class="{ disabled: !canResend }"
+              :title="activeRunning ? '当前对话执行中，完成后可重新发送' : '重新发送'"
+              @click="resendMessage"
+            >
+              <Loader2 v-if="resending" :size="13" class="spin" />
+              <RotateCcw v-else :size="13" />
             </button>
           </div>
-          <div v-if="userFiles.length > 0" class="user-files">
-            <button
-              v-for="file in userFiles"
-              :key="file.id"
-              type="button"
-              class="user-file-chip"
-              :title="`点击预览 ${file.path}`"
-              @click="openMention(file.path)"
-            >
-              <FileText :size="13" />
-              <span class="user-file-name">{{ file.name }}</span>
-            </button>
-          </div>
-          <div v-if="userText.trim().length > 0" class="user-text">
-            <template v-for="(seg, i) in userTextSegments" :key="i">
+          <div
+            class="user-bubble"
+            :class="{ 'with-attachments': userImages.length > 0 || userFiles.length > 0 }"
+          >
+            <div v-if="userImages.length > 0" class="user-images">
               <button
-                v-if="seg.file"
+                v-for="img in userImages"
+                :key="img.id"
                 type="button"
-                class="user-mention"
-                :title="`点击预览 ${seg.file}`"
-                @click="openMention(seg.file)"
+                class="user-image-btn"
+                title="点击预览图片"
+                @click="previewSrc = img.dataUrl"
               >
-                {{ seg.text }}
+                <img :src="img.dataUrl" :alt="img.name || '图片'" />
               </button>
-              <template v-else>{{ seg.text }}</template>
-            </template>
+            </div>
+            <div v-if="userFiles.length > 0" class="user-files">
+              <button
+                v-for="file in userFiles"
+                :key="file.id"
+                type="button"
+                class="user-file-chip"
+                :title="`点击预览 ${file.path}`"
+                @click="openMention(file.path)"
+              >
+                <FileText :size="13" />
+                <span class="user-file-name">{{ file.name }}</span>
+              </button>
+            </div>
+            <div v-if="userText.trim().length > 0" class="user-text">
+              <template v-for="(seg, i) in userTextSegments" :key="i">
+                <button
+                  v-if="seg.file"
+                  type="button"
+                  class="user-mention"
+                  :title="`点击预览 ${seg.file}`"
+                  @click="openMention(seg.file)"
+                >
+                  {{ seg.text }}
+                </button>
+                <template v-else>{{ seg.text }}</template>
+              </template>
+            </div>
           </div>
         </div>
+        <ImageViewer v-if="previewSrc" :src="previewSrc" @close="previewSrc = ''" />
       </div>
-      <ImageViewer v-if="previewSrc" :src="previewSrc" @close="previewSrc = ''" />
     </template>
 
     <template v-else>
@@ -241,11 +248,6 @@ async function resendMessage(): Promise<void> {
           <Check v-if="copied" :size="13" />
           <Copy v-else :size="13" />
         </button>
-
-        <div v-if="message.blocks.length === 0 && streaming" class="typing">
-          <span class="dot"></span><span class="dot"></span><span class="dot"></span>
-          <span class="typing-text">Claude 正在思考…</span>
-        </div>
 
         <template v-for="(block, index) in message.blocks" :key="index">
           <template v-if="block.type === 'thinking'">
@@ -293,11 +295,31 @@ async function resendMessage(): Promise<void> {
   justify-content: flex-end;
 }
 
+.user-main {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+  min-width: 0;
+  max-width: 82%;
+}
+
+.user-time {
+  padding-right: 4px;
+  font-size: 11px;
+  line-height: 1.2;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  user-select: none;
+}
+
 .user-row {
   display: flex;
   align-items: flex-start;
   gap: 4px;
-  max-width: 82%;
+  max-width: 100%;
+  min-width: 0;
 }
 
 .user-actions {
@@ -521,48 +543,6 @@ async function resendMessage(): Promise<void> {
 .copy-btn:hover {
   background: var(--bg-hover);
   color: var(--text);
-}
-
-.typing {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  padding: 4px 0 6px;
-  color: var(--text-muted);
-  font-size: 13px;
-}
-
-.typing .dot {
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  background: var(--accent);
-  animation: bounce 1.2s infinite ease-in-out;
-}
-
-.typing .dot:nth-child(2) {
-  animation-delay: 0.15s;
-}
-
-.typing .dot:nth-child(3) {
-  animation-delay: 0.3s;
-}
-
-.typing-text {
-  margin-left: 4px;
-}
-
-@keyframes bounce {
-  0%,
-  60%,
-  100% {
-    opacity: 0.35;
-    transform: translateY(0);
-  }
-  30% {
-    opacity: 1;
-    transform: translateY(-3px);
-  }
 }
 
 .thinking {

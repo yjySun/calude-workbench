@@ -199,6 +199,8 @@ export class SessionRuntime {
         size: typeof file.size === 'number' && Number.isFinite(file.size) ? file.size : undefined
       }))
     if (!trimmed && attachments.length === 0 && fileAttachments.length === 0) return
+    // 记录用户实际点击发送的时间（避免被首次启动 CLI 的耗时拖后）
+    const sentAt = Date.now()
     const followUp = this.running
 
     // 首次发送时用第一句话作为对话标题
@@ -222,7 +224,7 @@ export class SessionRuntime {
       blocks: trimmed ? [{ type: 'text', text: trimmed }] : [],
       images: attachments.length > 0 ? attachments.map((img) => ({ ...img })) : undefined,
       files: fileAttachments.length > 0 ? fileAttachments.map((file) => ({ ...file })) : undefined,
-      createdAt: Date.now()
+      createdAt: sentAt
     }
 
     if (followUp) {
