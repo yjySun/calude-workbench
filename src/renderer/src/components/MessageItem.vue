@@ -60,7 +60,9 @@ const userTextSegments = computed<UserTextSegment[]>(() => {
   const value = userText.value
   if (!value) return []
   const workspaceId = activeWorkspace.value?.id
-  const files = new Set(workspaceId ? state.files[workspaceId] ?? [] : [])
+  const files = new Set(
+    (workspaceId ? state.files[workspaceId] ?? [] : []).filter((p) => !p.endsWith('/'))
+  )
   const segments: UserTextSegment[] = []
   const regex = /(^|\s)(@?[^\s]+)/g
   let lastIndex = 0

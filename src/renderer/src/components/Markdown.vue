@@ -110,7 +110,9 @@ function renderMarkdown(source: string, keyPrefix: string, depth: number): strin
   // 把命中的工作区文件或本机绝对路径标记为可点击预览
   const workspaceId = activeWorkspace.value?.id
   const workspaceRoot = (activeWorkspace.value?.path ?? '').replace(/[\\/]$/, '')
-  const files = new Set(workspaceId ? state.files[workspaceId] ?? [] : [])
+  const files = new Set(
+    (workspaceId ? state.files[workspaceId] ?? [] : []).filter((p) => !p.endsWith('/'))
+  )
   const resolveFile = (raw: string): string | null => {
     const file = normalizeFilePath(raw)
     if (!file) return null

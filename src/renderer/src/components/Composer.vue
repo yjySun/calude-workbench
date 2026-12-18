@@ -549,6 +549,11 @@ const filteredSkills = computed<SlashCommandInfo[]>(() => {
 
 const FILE_MATCH_LIMIT = 200
 
+/** 文件列表里以 `/` 结尾的条目表示文件夹 */
+function isDirectory(path: string): boolean {
+  return path.endsWith('/')
+}
+
 const allFiles = computed<string[]>(() =>
   workspaceId.value ? state.files[workspaceId.value] ?? [] : []
 )
@@ -559,10 +564,15 @@ const loadingFiles = computed(
 const filteredFiles = computed<string[]>(() => {
   const q = (fileTrigger.value?.query ?? '').trim().toLowerCase()
   const list = allFiles.value
-  if (!q) return list.slice(0, FILE_MATCH_LIMIT)
-  const scored: Array<{ path: string; rank: number }> = []
+  if (!q) {
+    const dirs = list.filter(isDirectory)
+    const files = list.filter((p) => !isDirectory(p))
+    return [...dirs, ...files].slice(0, FILE_MATCH_LIMIT)
+  }
+  const scored: Array<{ path: string; rank: number; dir: boolean }> = []
   for (const p of list) {
-    const lower = p.toLowerCase()
+    const dir = isDirectory(p)
+    const lower = (dir ? p.slice(0, -1) : p).toLowerCase()
     const base = lower.slice(lower.lastIndexOf('/') + 1)
     let rank = -1
     if (base === q) rank = 0
@@ -570,10 +580,14 @@ const filteredFiles = computed<string[]>(() => {
     else if (lower.startsWith(q)) rank = 2
     else if (base.includes(q)) rank = 3
     else if (lower.includes(q)) rank = 4
-    if (rank >= 0) scored.push({ path: p, rank })
+    if (rank >= 0) scored.push({ path: p, rank, dir })
   }
   scored.sort(
-    (a, b) => a.rank - b.rank || a.path.length - b.path.length || a.path.localeCompare(b.path)
+    (a, b) =>
+      a.rank - b.rank ||
+      Number(b.dir) - Number(a.dir) ||
+      a.path.length - b.path.length ||
+      a.path.localeCompare(b.path)
   )
   return scored.slice(0, FILE_MATCH_LIMIT).map((s) => s.path)
 })
@@ -1121,10 +1135,10 @@ onBeforeUnmount(() => {
         ref="menuRef"
         class="slash-menu"
         role="listbox"
-        :aria-label="showSlash ? '技能与命令' : '引用文件'"
+        :aria-label="showSlash ? '技能与命令' : '引用文件或文件夹'"
       >
         <div class="slash-menu-head">
-          <span>{{ showSlash ? '技能与命令' : '引用文件' }}</span>
+          <span>{{ showSlash ? '技能与命令' : '引用文件或文件夹' }}</span>
           <span v-if="showSlash ? loadingSkills : loadingFiles" class="slash-loading">
             加载中…
           </span>
@@ -1164,13 +1178,18 @@ onBeforeUnmount(() => {
             :class="{ active: idx === activeIndex }"
             role="option"
             :aria-selected="idx === activeIndex"
-            :title="path"
+            :title="isDirectory(path) ? `文件夹 ${path}` : path"
             @mousedown.prevent
             @mouseenter="activeIndex = idx"
             @click="chooseFile(path)"
           >
             <span class="slash-item-main">
-              <span class="slash-name file-name">@{{ path }}</span>
+              <Folder v-if="isDirectory(path)" :size="13" class="file-icon" />
+              <span
+                class="slash-name file-name"
+                :class="{ 'dir-name': isDirectory(path) }"
+              >@{{ path }}</span>
+              <span v-if="isDirectory(path)" class="slash-source">文件夹</span>
             </span>
           </button>
         </div>
@@ -1179,7 +1198,7 @@ onBeforeUnmount(() => {
             {{ loadingSkills ? '正在加载技能…' : '没有匹配的技能' }}
           </template>
           <template v-else>
-            {{ loadingFiles ? '正在加载文件…' : '没有匹配的文件' }}
+            {{ loadingFiles ? '正在加载文件…' : '没有匹配的文件或文件夹' }}
           </template>
         </div>
         <div class="slash-menu-foot">↑↓ 选择 · Tab / Enter 确认 · Esc 关闭</div>
@@ -1233,7 +1252,7 @@ onBeforeUnmount(() => {
           v-model="text"
           class="composer-input"
           rows="1"
-          placeholder="输入消息，让 Claude 在工作区中执行任务…（/ 选择技能，@ 引用文件，可粘贴图片或文件）"
+          placeholder="输入消息，让 Claude 在工作区中执行任务…（/ 选择技能，@ 引用文件或文件夹，可粘贴图片或文件）"
           spellcheck="false"
           :readonly="speechState !== 'idle'"
           @input="onInput"
@@ -1375,7 +1394,7 @@ onBeforeUnmount(() => {
         <template v-else-if="activeRunning">
           运行中发送新指令将立即打断当前任务并按新指令执行 · 点击停止按钮仅中断
         </template>
-        <template v-else>Enter 发送 · Shift+Enter 换行 · / 技能 · @ 文件 · 可粘贴图片/文件</template>
+        <template v-else>Enter 发送 · Shift+Enter 换行 · / 技能 · @ 文件/文件夹 · 可粘贴图片/文件</template>
       </span>
       <span v-if="activeWorkspace" class="cwd" :title="activeWorkspace.path">
         <Folder :size="12" />
@@ -1471,6 +1490,15 @@ onBeforeUnmount(() => {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.slash-name.file-name.dir-name {
+  color: var(--accent-strong);
+}
+
+.file-icon {
+  flex-shrink: 0;
+  color: var(--text-muted);
 }
 
 .slash-args {

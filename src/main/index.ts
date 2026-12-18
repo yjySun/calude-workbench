@@ -323,6 +323,9 @@ async function walkWorkspaceFiles(root: string): Promise<string[]> {
       const childRel = rel ? `${rel}/${entry.name}` : entry.name
       if (entry.isDirectory()) {
         if (SKIP_DIRS.has(entry.name) || entry.name.startsWith('.')) continue
+        // 目录以末尾 `/` 标记，便于在 @ 补全中与文件区分
+        result.push(`${childRel}/`)
+        if (result.length >= FILE_LIST_LIMIT) break
         queue.push(childRel)
       } else if (entry.isFile()) {
         result.push(childRel)
@@ -348,12 +351,30 @@ async function scanWorkspaceFiles(workspacePath: string): Promise<string[]> {
       git(['ls-files', '--others', '--exclude-standard', '-z'])
     ])
     const files = new Set<string>()
-    for (const chunk of [tracked, others]) {
-      for (const file of chunk.split('\0')) {
-        if (file) files.add(file)
+    // 目录（末尾带 `/`）：git 不直接列出目录，需要从文件路径推导，子模块条目则以 `/` 结尾
+    const dirs = new Set<string>()
+    const addParentDirs = (filePath: string): void => {
+      let idx = filePath.indexOf('/')
+      while (idx >= 0) {
+        dirs.add(`${filePath.slice(0, idx)}/`)
+        idx = filePath.indexOf('/', idx + 1)
       }
     }
-    return [...files].sort().slice(0, FILE_LIST_LIMIT)
+    for (const chunk of [tracked, others]) {
+      for (const entry of chunk.split('\0')) {
+        if (!entry) continue
+        if (entry.endsWith('/')) {
+          const dir = entry.replace(/\/+$/, '')
+          if (!dir) continue
+          dirs.add(`${dir}/`)
+          addParentDirs(dir)
+          continue
+        }
+        files.add(entry)
+        addParentDirs(entry)
+      }
+    }
+    return [...dirs, ...files].sort().slice(0, FILE_LIST_LIMIT)
   } catch {
     // 非 git 仓库或 git 不可用，回退到目录遍历
     return walkWorkspaceFiles(workspacePath)
