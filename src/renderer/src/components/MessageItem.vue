@@ -8,11 +8,19 @@ import {
   Copy,
   FileText,
   Loader2,
+  Pencil,
   RotateCcw,
   Sparkles
 } from 'lucide-vue-next'
 import type { ChatMessage } from '@shared/types'
-import { activeRunning, activeWorkspace, openFilePreview, sendMessage, state } from '../store'
+import {
+  activeRunning,
+  activeWorkspace,
+  beginEditMessage,
+  openFilePreview,
+  sendMessage,
+  state
+} from '../store'
 import {
   looksLikeAbsolutePath,
   looksLikeRelativeFilePath,
@@ -163,10 +171,22 @@ async function resendMessage(): Promise<void> {
     resending.value = false
   }
 }
+
+const isEditing = computed(
+  () =>
+    state.editingMessage?.sessionId === state.activeSessionId &&
+    state.editingMessage?.messageId === props.message.id
+)
+
+function startEdit(): void {
+  const sessionId = state.activeSessionId
+  if (!sessionId || !canResend.value) return
+  beginEditMessage(sessionId, props.message.id)
+}
 </script>
 
 <template>
-  <div class="message" :class="isUser ? 'user' : 'assistant'">
+  <div class="message" :class="[isUser ? 'user' : 'assistant', { editing: isEditing }]">
     <template v-if="isUser">
       <div class="user-main">
         <span v-if="userTime" class="user-time" :title="userTimeFull">{{ userTime }}</span>
@@ -180,6 +200,15 @@ async function resendMessage(): Promise<void> {
             >
               <Check v-if="copied" :size="13" />
               <Copy v-else :size="13" />
+            </button>
+            <button
+              v-if="userText.trim().length > 0 || userImages.length > 0 || userFiles.length > 0"
+              class="user-action-btn"
+              :class="{ disabled: !canResend }"
+              :title="activeRunning ? '当前对话执行中，完成后可编辑' : '编辑并重新发送'"
+              @click="startEdit"
+            >
+              <Pencil :size="13" />
             </button>
             <button
               v-if="userText.trim().length > 0 || userImages.length > 0 || userFiles.length > 0"
@@ -389,6 +418,10 @@ async function resendMessage(): Promise<void> {
   line-height: 1.65;
   word-break: break-word;
   user-select: text;
+}
+
+.message.user.editing .user-bubble {
+  box-shadow: 0 0 0 2px var(--accent-ring);
 }
 
 .user-bubble.with-attachments {

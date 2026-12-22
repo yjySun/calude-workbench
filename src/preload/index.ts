@@ -31,6 +31,13 @@ const api: ElectronApi = {
     images?: import('@shared/types').ImageAttachment[],
     files?: import('@shared/types').FileAttachment[]
   ) => ipcRenderer.invoke('chat:send', { sessionId, text, images, files }),
+  editAndResend: (
+    sessionId: string,
+    messageId: string,
+    text: string,
+    images?: import('@shared/types').ImageAttachment[],
+    files?: import('@shared/types').FileAttachment[]
+  ) => ipcRenderer.invoke('chat:edit', { sessionId, messageId, text, images, files }),
   stop: (sessionId: string) => ipcRenderer.invoke('chat:stop', sessionId),
   setModel: (sessionId: string, model: string) =>
     ipcRenderer.invoke('session:setModel', { sessionId, model }),

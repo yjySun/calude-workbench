@@ -12,6 +12,8 @@ import {
   activeRunning,
   activeSession,
   activeWorkspace,
+  cancelEditMessage,
+  editAndResendMessage,
   loadModels,
   loadSkills,
   loadWorkspaceFiles,
@@ -91,12 +93,17 @@ const text = computed<string>({
   }
 })
 
+const editing = computed(() =>
+  state.editingMessage?.sessionId === sessionId.value ? state.editingMessage : null
+)
+
 const canSend = computed(
   () =>
     (text.value.trim().length > 0 ||
       attachments.value.length > 0 ||
       fileAttachments.value.length > 0) &&
-    speechState.value === 'idle'
+    speechState.value === 'idle' &&
+    !(editing.value && activeRunning.value)
 )
 
 const MAX_ATTACHMENTS = 8
@@ -120,6 +127,22 @@ const IMAGE_EXT_MAP: Record<string, string> = {
 const attachments = ref<ImageAttachment[]>([])
 const fileAttachments = ref<FileAttachment[]>([])
 const previewSrc = ref('')
+
+/** 进入编辑前输入框里的附件快照，取消编辑时恢复 */
+let editSnapshot: { images: ImageAttachment[]; files: FileAttachment[] } | null = null
+
+function cancelEdit(): void {
+  cancelEditMessage()
+  if (editSnapshot) {
+    attachments.value = editSnapshot.images
+    fileAttachments.value = editSnapshot.files
+    editSnapshot = null
+  }
+  void nextTick(() => {
+    resize()
+    textareaRef.value?.focus()
+  })
+}
 
 function attachmentCount(): number {
   return attachments.value.length + fileAttachments.value.length
@@ -689,11 +712,22 @@ async function submit(): Promise<void> {
   const images = attachments.value.slice()
   const files = fileAttachments.value.slice()
   if (!content && images.length === 0 && files.length === 0) return
-  const ok = await sendMessage(content, images, files)
+  const currentEdit = editing.value
+  if (currentEdit && activeRunning.value) {
+    showToast('当前对话执行中，完成后可重新发送')
+    return
+  }
+  const ok = currentEdit
+    ? await editAndResendMessage(currentEdit.messageId, content, images, files)
+    : await sendMessage(content, images, files)
   if (ok) {
     text.value = ''
     attachments.value = []
     fileAttachments.value = []
+    if (currentEdit) {
+      cancelEditMessage(false)
+      editSnapshot = null
+    }
     emit('sent')
   }
   await nextTick()
@@ -1030,6 +1064,12 @@ function onKeydown(event: KeyboardEvent): void {
     }
   }
 
+  if (event.key === 'Escape' && editing.value) {
+    event.preventDefault()
+    cancelEdit()
+    return
+  }
+
   if (event.key !== 'Enter') return
   if (event.shiftKey) return
   event.preventDefault()
@@ -1083,8 +1123,40 @@ watch(
   { immediate: true }
 )
 
+watch(
+  () => state.editingMessage,
+  (edit) => {
+    if (!edit || edit.sessionId !== sessionId.value) return
+    const msg = (state.messages[edit.sessionId] ?? []).find((m) => m.id === edit.messageId)
+    if (!msg || msg.role !== 'user') {
+      cancelEditMessage(false)
+      return
+    }
+    if (!editSnapshot) {
+      editSnapshot = {
+        images: attachments.value.slice(),
+        files: fileAttachments.value.slice()
+      }
+    }
+    if (speechState.value !== 'idle') cancelVoice()
+    attachments.value = (msg.images ?? []).map((img) => ({ ...img }))
+    fileAttachments.value = (msg.files ?? []).map((file) => ({ ...file }))
+    void nextTick(() => {
+      resize()
+      const el = textareaRef.value
+      if (el) {
+        el.focus()
+        const end = el.value.length
+        el.setSelectionRange(end, end)
+      }
+    })
+  }
+)
+
 watch(sessionId, () => {
   cancelVoice()
+  if (state.editingMessage) cancelEditMessage()
+  editSnapshot = null
   attachments.value = []
   fileAttachments.value = []
   previewSrc.value = ''
@@ -1204,7 +1276,14 @@ onBeforeUnmount(() => {
         <div class="slash-menu-foot">↑↓ 选择 · Tab / Enter 确认 · Esc 关闭</div>
       </div>
     </Transition>
-    <div class="composer" :class="{ focused: false }">
+    <div class="composer" :class="{ focused: false, editing: Boolean(editing) }">
+      <div v-if="editing" class="edit-banner">
+        <span class="edit-banner-text">正在编辑已发送的消息，发送后将从此处重新回答</span>
+        <button type="button" class="edit-banner-cancel" title="取消编辑 (Esc)" @click="cancelEdit">
+          <X :size="12" />
+          <span>取消</span>
+        </button>
+      </div>
       <div v-if="attachments.length > 0 || fileAttachments.length > 0" class="attachment-row">
         <div v-for="img in attachments" :key="img.id" class="attachment-item">
           <button
@@ -1375,7 +1454,13 @@ onBeforeUnmount(() => {
             <button
               class="action-btn send"
               :disabled="!canSend"
-              :title="activeRunning ? '发送并打断当前任务，立即执行新指令 (Enter)' : '发送 (Enter)'"
+              :title="
+                editing
+                  ? '保存并重新发送 (Enter)'
+                  : activeRunning
+                    ? '发送并打断当前任务，立即执行新指令 (Enter)'
+                    : '发送 (Enter)'
+              "
               @click="submit"
             >
               <ArrowUp :size="16" />
@@ -1391,6 +1476,9 @@ onBeforeUnmount(() => {
           正在录音并实时转写，再次点击麦克风结束 · Esc 取消
         </template>
         <template v-else-if="speechState === 'stopping'">正在完成转写…</template>
+        <template v-else-if="editing">
+          编辑完成后按 Enter 重新发送 · Esc 取消编辑 · 可继续修改图片与文件附件
+        </template>
         <template v-else-if="activeRunning">
           运行中发送新指令将立即打断当前任务并按新指令执行 · 点击停止按钮仅中断
         </template>
@@ -1577,6 +1665,44 @@ onBeforeUnmount(() => {
 
 .composer:focus-within {
   border-color: var(--accent-ring);
+}
+
+.composer.editing {
+  border-color: var(--accent-border);
+}
+
+.edit-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 2px 4px 4px 6px;
+  font-size: 11.5px;
+  color: var(--accent-strong);
+}
+
+.edit-banner-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.edit-banner-cancel {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+  padding: 2px 7px;
+  border-radius: 6px;
+  color: var(--text-muted);
+  font-size: 11px;
+  transition: background 0.12s, color 0.12s;
+}
+
+.edit-banner-cancel:hover {
+  background: var(--bg-hover);
+  color: var(--text);
 }
 
 .attachment-row {

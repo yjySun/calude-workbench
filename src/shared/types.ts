@@ -87,6 +87,8 @@ export interface ChatMessage {
   id: string
   role: 'user' | 'assistant'
   blocks: Block[]
+  /** 用户消息在 Claude SDK 会话记录里的 UUID，用于编辑后从该消息之前恢复上下文 */
+  sdkUuid?: string
   /** 用户消息附带的图片 */
   images?: ImageAttachment[]
   /** 用户消息附带的本地文件 */
@@ -366,6 +368,8 @@ export interface SessionPatch {
 export interface MessagesUpdate {
   sessionId: string
   messages: ChatMessage[]
+  /** true 时用 messages 整体替换该会话的消息列表（编辑重发截断历史时使用） */
+  replace?: boolean
 }
 
 export interface PermissionDecision {
@@ -438,6 +442,15 @@ export interface SendMessagePayload {
   sessionId: string
   text: string
   images?: ImageAttachment[]
+}
+
+/** 编辑已发送的用户消息并重新发送 */
+export interface EditMessagePayload {
+  sessionId: string
+  messageId: string
+  text: string
+  images?: ImageAttachment[]
+  files?: FileAttachment[]
 }
 
 /** 语音识别流式事件 */

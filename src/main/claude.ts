@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { query } from '@anthropic-ai/claude-agent-sdk'
+import { forkSession, getSessionMessages, query } from '@anthropic-ai/claude-agent-sdk'
 import { claudeSpawnOptions } from './claudeSpawn'
 import type {
   CanUseTool,
@@ -31,6 +31,8 @@ import type {
 export interface RuntimeCallbacks {
   onState(meta: SessionMeta, running: boolean, error?: string): void
   onMessages(changed: ChatMessage[]): void
+  /** 用完整消息列表替换（编辑重发截断历史时使用） */
+  onMessagesReplaced?(messages: ChatMessage[]): void
   onPersist(messages: ChatMessage[]): void
   onPermissionRequest(request: PermissionRequest): void
   onPermissionResolved(requestId: string): void
@@ -218,9 +220,11 @@ export class SessionRuntime {
       throw err
     }
 
+    const messageUuid = randomUUID()
     const userMessage: ChatMessage = {
-      id: `user-${randomUUID()}`,
+      id: `user-${messageUuid}`,
       role: 'user',
+      sdkUuid: messageUuid,
       blocks: trimmed ? [{ type: 'text', text: trimmed }] : [],
       images: attachments.length > 0 ? attachments.map((img) => ({ ...img })) : undefined,
       files: fileAttachments.length > 0 ? fileAttachments.map((file) => ({ ...file })) : undefined,
@@ -269,7 +273,8 @@ export class SessionRuntime {
     this.inputQueue.push({
       type: 'user',
       message: { role: 'user', content },
-      parent_tool_use_id: null
+      parent_tool_use_id: null,
+      uuid: messageUuid
     } as unknown as SDKUserMessage)
     this.wakeInput?.()
     this.wakeInput = null
@@ -279,6 +284,129 @@ export class SessionRuntime {
       // 这里主动打断当前回合，让 CLI 立即把新指令作为下一轮执行。
       this.preemptCurrentTurn()
     }
+  }
+
+  /**
+   * 编辑已发送的用户消息并重新发送：截断该消息及之后的对话，
+   * 从会话记录中定位被编辑消息之前的位置 fork 出新会话以保留之前上下文，
+   * 再作为新的一轮发送编辑后的内容。
+   */
+  async editAndResend(
+    messageId: string,
+    text: string,
+    images: ImageAttachment[] = [],
+    files: FileAttachment[] = []
+  ): Promise<void> {
+    if (this.closed) throw new Error('会话已关闭')
+    if (this.running) throw new Error('当前对话正在执行中，请先停止后再编辑')
+    const trimmed = text.trim()
+    const attachments = (Array.isArray(images) ? images : []).filter(isSendableImage)
+    const fileAttachments = (Array.isArray(files) ? files : [])
+      .filter(isSendableFile)
+      .map((file) => ({
+        id: file.id,
+        name: file.name || path.basename(file.path),
+        path: path.resolve(file.path),
+        size: typeof file.size === 'number' && Number.isFinite(file.size) ? file.size : undefined
+      }))
+    if (!trimmed && attachments.length === 0 && fileAttachments.length === 0) return
+
+    const index = this.messages.findIndex((m) => m.id === messageId && m.role === 'user')
+    if (index < 0) throw new Error('要编辑的消息不存在或已被移除')
+
+    const edited = this.messages[index]
+    const kept = this.messages.slice(0, index)
+
+    // 根据 SDK 会话记录 fork 出截断后的新会话，保留被编辑消息之前的历史上下文
+    let nextClaudeSessionId: string | undefined
+    const oldClaudeSessionId = this.meta.claudeSessionId
+    if (oldClaudeSessionId && edited.sdkUuid) {
+      try {
+        const transcript = await getSessionMessages(oldClaudeSessionId, {
+          dir: this.workspacePath,
+          includeSystemMessages: true
+        })
+        const pos = transcript.findIndex((m) => m.uuid === edited.sdkUuid)
+        if (pos > 0) {
+          const fork = await forkSession(oldClaudeSessionId, {
+            dir: this.workspacePath,
+            upToMessageId: transcript[pos - 1].uuid
+          })
+          nextClaudeSessionId = fork.sessionId
+        }
+      } catch (err) {
+        console.warn('[claude] fork 会话记录失败，将从新会话重新开始', err)
+      }
+    }
+
+    this.resetQuery()
+
+    const patch: Partial<SessionMeta> = { claudeSessionId: nextClaudeSessionId }
+    // 编辑第一条用户消息时同步更新自动生成的标题
+    if (!kept.some((m) => m.role === 'user')) {
+      patch.title = summarizeTitle(
+        trimmed || (attachments.length > 0 ? '[图片]' : '[文件]')
+      )
+    }
+    this.updateMeta(patch)
+
+    // 先确认新的会话进程可以启动，失败时保留原有消息不截断
+    try {
+      await this.ensureStarted()
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err)
+      this.setError(message)
+      throw err
+    }
+
+    // 截断本地消息并通知渲染层替换
+    this.messages.splice(index)
+    this.turnStartIndex = this.messages.length
+    this.persistNow()
+    this.callbacks.onMessagesReplaced?.([...this.messages])
+
+    await this.send(trimmed, attachments, fileAttachments)
+  }
+
+  /** 中止并清理当前 SDK 会话进程，保留 SessionRuntime 供后续重新启动 */
+  private resetQuery(): void {
+    const oldQuery = this.q
+    this.q = null
+    this.wakeInput?.()
+    this.wakeInput = null
+    if (oldQuery) {
+      try {
+        this.abortController?.abort()
+      } catch {
+        // 忽略中止失败
+      }
+    }
+    this.abortController = null
+    this.inputQueue = []
+    this.steerSeqs = []
+    this.preemptedForSteer = false
+    this.interruptedByUser = false
+    this.activeStreamMessageId = null
+    this.blockOps.clear()
+    this.dirty.clear()
+    if (this.flushTimer) {
+      clearTimeout(this.flushTimer)
+      this.flushTimer = null
+    }
+    if (this.persistTimer) {
+      clearTimeout(this.persistTimer)
+      this.persistTimer = null
+    }
+    if (this.interruptFallbackTimer) {
+      clearTimeout(this.interruptFallbackTimer)
+      this.interruptFallbackTimer = null
+    }
+    this.running = false
+    this.lastError = undefined
+    this.turnStartIndex = this.messages.length
+    this.lastAssistantSeq = 0
+    this.eventSeq = 0
+    this.resolveAllPending('对话消息已被编辑，操作已取消')
   }
 
   private preemptCurrentTurn(): void {
@@ -489,17 +617,18 @@ export class SessionRuntime {
     void (async () => {
       try {
         for await (const msg of q) {
-          if (this.closed) break
+          if (this.closed || this.q !== q) break
           this.handleSdkMessage(msg)
         }
       } catch (err) {
-        if (!this.closed) {
+        if (!this.closed && this.q === q) {
           const base = err instanceof Error ? err.message : String(err)
           const detail = this.stderrTail.slice(-3).join(' | ')
           this.setError(detail ? `${base}（${detail}）` : base)
         }
       } finally {
-        if (this.q === q) this.q = null
+        if (this.q !== q) return
+        this.q = null
         if (this.running && !this.closed) {
           this.finishTurn({ stopReason: 'error', isError: true })
         }

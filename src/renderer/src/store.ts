@@ -52,6 +52,13 @@ export interface FilePreviewView {
   error: string | null
 }
 
+export interface EditingMessageState {
+  sessionId: string
+  messageId: string
+  /** 进入编辑前输入框里的草稿，取消编辑时恢复 */
+  previousDraft: string
+}
+
 interface AppState {
   ready: boolean
   claudePath: string | null
@@ -64,6 +71,8 @@ interface AppState {
   permissions: PermissionRequest[]
   questions: QuestionRequest[]
   drafts: Record<string, string>
+  /** 正在编辑并准备重新发送的消息 */
+  editingMessage: EditingMessageState | null
   collapsed: Record<string, boolean>
   expandedWorkspaces: Record<string, boolean>
   archivedOpen: boolean
@@ -122,6 +131,7 @@ export const state = reactive<AppState>({
   permissions: [],
   questions: [],
   drafts: {},
+  editingMessage: null,
   collapsed: {},
   expandedWorkspaces: {},
   archivedOpen: false,
@@ -367,6 +377,7 @@ function removeSessionLocal(sessionId: string): void {
   delete state.loaded[sessionId]
   delete state.drafts[sessionId]
   delete state.unread[sessionId]
+  if (state.editingMessage?.sessionId === sessionId) state.editingMessage = null
   if (state.activeSessionId === sessionId) {
     const next = mostRecentSession()
     state.activeSessionId = next?.id ?? null
@@ -418,7 +429,11 @@ function registerEvents(): void {
   })
 
   window.api.onSessionMessages((update) => {
-    upsertMessages(update.sessionId, update.messages)
+    if (update.replace) {
+      state.messages[update.sessionId] = update.messages
+    } else {
+      upsertMessages(update.sessionId, update.messages)
+    }
     if (isViewingSession(update.sessionId)) {
       delete state.unread[update.sessionId]
     }
@@ -577,6 +592,9 @@ export async function selectSession(sessionId: string): Promise<void> {
   if (state.activeSessionId === sessionId) {
     delete state.unread[sessionId]
     return
+  }
+  if (state.editingMessage && state.editingMessage.sessionId !== sessionId) {
+    cancelEditMessage()
   }
   state.activeSessionId = sessionId
   delete state.unread[sessionId]
@@ -765,6 +783,78 @@ export async function sendMessage(
     const message = cleanErrorMessage(err)
     if (state.sessions[id]) state.sessions[id].error = message
     showToast(`发送失败：${message}`)
+    return false
+  }
+}
+
+function userMessageText(msg: ChatMessage): string {
+  return msg.blocks
+    .filter((b): b is TextBlock => b.type === 'text')
+    .map((b) => b.text)
+    .join('\n')
+}
+
+/** 进入编辑模式：把已发送的用户消息（含图片 / 文件附件）填回输入框 */
+export function beginEditMessage(sessionId: string, messageId: string): void {
+  const list = state.messages[sessionId]
+  const msg = list?.find((m) => m.id === messageId)
+  if (!msg || msg.role !== 'user') return
+  if (state.sessions[sessionId]?.running) {
+    showToast('当前对话执行中，完成后可编辑')
+    return
+  }
+  state.editingMessage = {
+    sessionId,
+    messageId,
+    previousDraft: state.drafts[sessionId] ?? ''
+  }
+  state.drafts[sessionId] = userMessageText(msg)
+}
+
+/** 退出编辑模式，默认恢复进入编辑前的草稿 */
+export function cancelEditMessage(restoreDraft = true): void {
+  const edit = state.editingMessage
+  if (!edit) return
+  if (restoreDraft) state.drafts[edit.sessionId] = edit.previousDraft
+  state.editingMessage = null
+}
+
+/** 编辑已发送的用户消息并重新发送（截断该消息及之后的对话） */
+export async function editAndResendMessage(
+  messageId: string,
+  text: string,
+  images: ImageAttachment[] = [],
+  files: FileAttachment[] = []
+): Promise<boolean> {
+  const id = state.activeSessionId
+  if (!id) return false
+  const trimmed = text.trim()
+  if (!trimmed && images.length === 0 && files.length === 0) return false
+  const list = state.messages[id] ?? []
+  if (!list.some((m) => m.id === messageId && m.role === 'user')) {
+    showToast('要编辑的消息不存在')
+    return false
+  }
+  const plainImages = images.map((img) => ({
+    id: img.id,
+    mediaType: img.mediaType,
+    dataUrl: img.dataUrl,
+    name: img.name
+  }))
+  const plainFiles = files.map((file) => ({
+    id: file.id,
+    name: file.name,
+    path: file.path,
+    size: file.size
+  }))
+  if (state.sessions[id]) state.sessions[id].error = undefined
+  try {
+    await window.api.editAndResend(id, messageId, trimmed, plainImages, plainFiles)
+    return true
+  } catch (err) {
+    const message = cleanErrorMessage(err)
+    if (state.sessions[id]) state.sessions[id].error = message
+    showToast(`重新发送失败：${message}`)
     return false
   }
 }

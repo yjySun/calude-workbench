@@ -45,6 +45,14 @@ export interface ElectronApi {
     images?: import('./types').ImageAttachment[],
     files?: import('./types').FileAttachment[]
   ): Promise<void>
+  /** 编辑已发送的用户消息并重新发送：会截断该消息及之后的对话再重新请求 */
+  editAndResend(
+    sessionId: string,
+    messageId: string,
+    text: string,
+    images?: import('./types').ImageAttachment[],
+    files?: import('./types').FileAttachment[]
+  ): Promise<void>
   stop(sessionId: string): Promise<void>
   setModel(sessionId: string, model: string): Promise<void>
   setPermissionMode(sessionId: string, mode: import('./types').PermissionMode): Promise<void>

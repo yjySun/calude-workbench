@@ -223,6 +223,9 @@ function getOrCreateRuntime(meta: SessionMeta): SessionRuntime {
       onMessages(changed) {
         send('session:messages', { sessionId: meta.id, messages: changed } satisfies MessagesUpdate)
       },
+      onMessagesReplaced(messages) {
+        send('session:messages', { sessionId: meta.id, messages, replace: true } satisfies MessagesUpdate)
+      },
       onPersist(messagesToSave) {
         store.saveSessionMessages(meta.id, messagesToSave)
       },
@@ -2461,6 +2464,31 @@ function registerIpc(): void {
       if (!meta) throw new Error('会话不存在')
       const runtime = getOrCreateRuntime(meta)
       await runtime.send(
+        payload.text ?? '',
+        Array.isArray(payload.images) ? payload.images : [],
+        Array.isArray(payload.files) ? payload.files : []
+      )
+      store.setLastActiveSession(meta.id)
+    }
+  )
+
+  ipcMain.handle(
+    'chat:edit',
+    async (
+      { },
+      payload: {
+        sessionId: string
+        messageId: string
+        text: string
+        images?: ImageAttachment[]
+        files?: FileAttachment[]
+      }
+    ) => {
+      const meta = store.getSessionMeta(payload.sessionId)
+      if (!meta) throw new Error('会话不存在')
+      const runtime = getOrCreateRuntime(meta)
+      await runtime.editAndResend(
+        payload.messageId,
         payload.text ?? '',
         Array.isArray(payload.images) ? payload.images : [],
         Array.isArray(payload.files) ? payload.files : []

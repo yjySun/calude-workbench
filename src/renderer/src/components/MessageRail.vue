@@ -60,7 +60,7 @@ let rafId = 0
 let hoverTimer: ReturnType<typeof setTimeout> | null = null
 let copiedTimer: ReturnType<typeof setTimeout> | null = null
 
-const showRail = computed(() => ticks.value.length >= 2)
+const showRail = computed(() => ticks.value.length >= 1)
 
 const hoveredTick = computed(() => {
   if (!hoveredId.value) return null
