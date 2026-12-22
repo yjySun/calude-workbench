@@ -144,6 +144,89 @@ function cancelEdit(): void {
   })
 }
 
+/** 当前会话已发送的用户消息文本，作为输入框的 ↑↓ 历史记录 */
+const inputHistory = computed<string[]>(() => {
+  const id = sessionId.value
+  if (!id) return []
+  const out: string[] = []
+  for (const msg of state.messages[id] ?? []) {
+    if (msg.role !== 'user') continue
+    const value = msg.blocks
+      .filter((b): b is Extract<typeof b, { type: 'text' }> => b.type === 'text')
+      .map((b) => b.text)
+      .join('\n')
+    if (value.trim().length > 0) out.push(value)
+  }
+  return out
+})
+
+/** -1 表示未在翻阅历史，正在编辑当前输入内容 */
+const historyIndex = ref(-1)
+/** 翻阅历史带出的完整技能 / 文件路径不再弹出补全提示，直到用户重新输入 */
+const suppressSuggestion = ref(false)
+/** 进入历史翻阅前输入框里的草稿，翻回最新后再按 ↓ 恢复 */
+const historyDraft = ref('')
+
+function exitHistoryMode(): void {
+  historyIndex.value = -1
+  historyDraft.value = ''
+}
+
+function setTextFromHistory(value: string): void {
+  text.value = value
+  mirrorText.value = value
+  suppressSuggestion.value = historyIndex.value >= 0
+  void nextTick(() => {
+    resize()
+    const el = textareaRef.value
+    if (el) {
+      el.focus()
+      const end = el.value.length
+      el.setSelectionRange(end, end)
+    }
+  })
+}
+
+/** 返回 true 表示按键已被历史翻阅接管 */
+function handleHistoryKey(event: KeyboardEvent): boolean {
+  // 编辑已发送消息时保持正常的光标移动
+  if (editing.value) return false
+  const list = inputHistory.value
+  if (event.key === 'ArrowUp') {
+    if (historyIndex.value >= 0) {
+      if (historyIndex.value > 0) {
+        historyIndex.value -= 1
+        setTextFromHistory(list[historyIndex.value])
+      }
+      return true
+    }
+    if (list.length === 0) return false
+    const el = textareaRef.value
+    const value = text.value
+    const start = el ? el.selectionStart ?? value.length : value.length
+    const end = el ? el.selectionEnd ?? value.length : value.length
+    // 光标不在第一行时交给输入框正常移动光标
+    if (start !== end || value.slice(0, start).includes('\n')) return false
+    historyDraft.value = value
+    historyIndex.value = list.length - 1
+    setTextFromHistory(list[historyIndex.value])
+    return true
+  }
+  if (event.key === 'ArrowDown') {
+    if (historyIndex.value < 0) return false
+    if (historyIndex.value < list.length - 1) {
+      historyIndex.value += 1
+      setTextFromHistory(list[historyIndex.value])
+    } else {
+      const draft = historyDraft.value
+      exitHistoryMode()
+      setTextFromHistory(draft)
+    }
+    return true
+  }
+  return false
+}
+
 function attachmentCount(): number {
   return attachments.value.length + fileAttachments.value.length
 }
@@ -343,6 +426,8 @@ function insertTextAtCaret(insert: string): void {
   const start = el ? el.selectionStart ?? value.length : value.length
   const end = el ? el.selectionEnd ?? start : value.length
   const next = value.slice(0, start) + insert + value.slice(end)
+  if (historyIndex.value >= 0) exitHistoryMode()
+  suppressSuggestion.value = false
   text.value = next
   mirrorText.value = next
   const pos = start + insert.length
@@ -416,6 +501,8 @@ function syncScroll(): void {
 function onInput(event: Event): void {
   const el = event.target as HTMLTextAreaElement
   mirrorText.value = el.value
+  suppressSuggestion.value = false
+  if (historyIndex.value >= 0) exitHistoryMode()
   syncCaret()
   void nextTick(resize)
 }
@@ -526,10 +613,14 @@ const dismissedFileQuery = ref<string | null>(null)
 const activeIndex = ref(0)
 
 const showSlash = computed(
-  () => slashQuery.value !== null && dismissedQuery.value !== slashQuery.value
+  () =>
+    !suppressSuggestion.value &&
+    slashQuery.value !== null &&
+    dismissedQuery.value !== slashQuery.value
 )
 const showFiles = computed(
   () =>
+    !suppressSuggestion.value &&
     !showSlash.value &&
     fileTrigger.value !== null &&
     dismissedFileQuery.value !== fileTrigger.value.query
@@ -724,6 +815,7 @@ async function submit(): Promise<void> {
     text.value = ''
     attachments.value = []
     fileAttachments.value = []
+    exitHistoryMode()
     if (currentEdit) {
       cancelEditMessage(false)
       editSnapshot = null
@@ -1064,6 +1156,13 @@ function onKeydown(event: KeyboardEvent): void {
     }
   }
 
+  if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+    if (handleHistoryKey(event)) {
+      event.preventDefault()
+      return
+    }
+  }
+
   if (event.key === 'Escape' && editing.value) {
     event.preventDefault()
     cancelEdit()
@@ -1126,6 +1225,7 @@ watch(
 watch(
   () => state.editingMessage,
   (edit) => {
+    exitHistoryMode()
     if (!edit || edit.sessionId !== sessionId.value) return
     const msg = (state.messages[edit.sessionId] ?? []).find((m) => m.id === edit.messageId)
     if (!msg || msg.role !== 'user') {
@@ -1156,6 +1256,7 @@ watch(
 watch(sessionId, () => {
   cancelVoice()
   if (state.editingMessage) cancelEditMessage()
+  exitHistoryMode()
   editSnapshot = null
   attachments.value = []
   fileAttachments.value = []
@@ -1337,6 +1438,7 @@ onBeforeUnmount(() => {
           @input="onInput"
           @paste="onPaste"
           @scroll="syncScroll"
+          @mousedown="exitHistoryMode"
           @click="syncCaret"
           @keyup="syncCaret"
           @select="syncCaret"
@@ -1482,7 +1584,7 @@ onBeforeUnmount(() => {
         <template v-else-if="activeRunning">
           运行中发送新指令将立即打断当前任务并按新指令执行 · 点击停止按钮仅中断
         </template>
-        <template v-else>Enter 发送 · Shift+Enter 换行 · / 技能 · @ 文件/文件夹 · 可粘贴图片/文件</template>
+        <template v-else>Enter 发送 · Shift+Enter 换行 · ↑↓ 翻阅历史输入 · / 技能 · @ 文件/文件夹 · 可粘贴图片/文件</template>
       </span>
       <span v-if="activeWorkspace" class="cwd" :title="activeWorkspace.path">
         <Folder :size="12" />
