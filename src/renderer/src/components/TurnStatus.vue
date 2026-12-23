@@ -9,6 +9,7 @@ const props = withDefaults(
     toolName?: string
     toolCount?: number
     showAvatar?: boolean
+    retry?: { attempt: number; maxRetries: number } | null
   }>(),
   { showAvatar: true }
 )
@@ -96,6 +97,13 @@ const label = computed<string>(() => {
   }
   if (props.phase === 'processing') return '正在整理结果'
   if (props.phase === 'writing') return '正在生成回复'
+  if (props.retry) {
+    const attempt = Math.max(1, props.retry.attempt)
+    if (props.retry.maxRetries > 0) {
+      return `网络异常，正在重试（${attempt}/${props.retry.maxRetries}）`
+    }
+    return `网络异常，正在重试（第 ${attempt} 次）`
+  }
   let text = WAITING_LABELS[0].text
   for (const item of WAITING_LABELS) {
     if (elapsedSeconds.value >= item.after) text = item.text

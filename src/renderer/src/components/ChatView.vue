@@ -517,6 +517,7 @@ function useExample(text: string): void {
               :tool-count="turnStatus.toolCount"
               :started-at="turnStatus.startedAt"
               :show-avatar="turnStatus.showAvatar"
+              :retry="activeSession?.retry"
             />
             <QuestionPanel
               v-if="activeQuestion"

@@ -186,7 +186,8 @@ function sessionState(meta: SessionMeta): SessionState {
   return {
     ...meta,
     running: runtime?.isRunning() ?? false,
-    error: runtime?.getError()
+    error: runtime?.getError(),
+    retry: runtime?.getRetryNotice()
   }
 }
 
@@ -204,7 +205,7 @@ function getOrCreateRuntime(meta: SessionMeta): SessionRuntime {
     messages,
     claudePath,
     callbacks: {
-      onState(updatedMeta, running, error) {
+      onState(updatedMeta, running, error, retry) {
         const stored = store.updateSession(meta.id, {
           title: updatedMeta.title,
           claudeSessionId: updatedMeta.claudeSessionId,
@@ -216,7 +217,8 @@ function getOrCreateRuntime(meta: SessionMeta): SessionRuntime {
         const merged: SessionState = {
           ...(stored ?? updatedMeta),
           running,
-          error
+          error,
+          retry
         }
         send('session:state', { sessionId: meta.id, state: merged } satisfies SessionPatch)
       },

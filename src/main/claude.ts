@@ -16,6 +16,7 @@ import type {
   ChatMessage,
   FileAttachment,
   ImageAttachment,
+  ModelRetryNotice,
   PermissionMode,
   PermissionRequest,
   QuestionAnswer,
@@ -29,7 +30,12 @@ import type {
 } from '@shared/types'
 
 export interface RuntimeCallbacks {
-  onState(meta: SessionMeta, running: boolean, error?: string): void
+  onState(
+    meta: SessionMeta,
+    running: boolean,
+    error?: string,
+    retry?: ModelRetryNotice
+  ): void
   onMessages(changed: ChatMessage[]): void
   /** 用完整消息列表替换（编辑重发截断历史时使用） */
   onMessagesReplaced?(messages: ChatMessage[]): void
@@ -92,6 +98,12 @@ interface TurnInfo {
 
 const MAX_TOOL_RESULT = 30000
 
+/**
+ * 等待模型响应时的空闲看门狗：超过该时长没有任何模型/工具进展就终止请求并重启 CLI 进程。
+ * 可通过环境变量调整，默认 180 秒。
+ */
+const MODEL_IDLE_TIMEOUT_MS = positiveIntEnv('CLAUDE_WORKBENCH_MODEL_IDLE_TIMEOUT_MS', 180_000)
+
 export class SessionRuntime {
   readonly sessionId: string
   private meta: SessionMeta
@@ -104,6 +116,8 @@ export class SessionRuntime {
   private abortController: AbortController | null = null
   private inputQueue: SDKUserMessage[] = []
   private wakeInput: (() => void) | null = null
+  /** prompt 生成器代数，重置/超时后递增以让旧生成器退出，避免它继续消费新输入 */
+  private generatorSeq = 0
   private closed = false
 
   private running = false
@@ -120,6 +134,12 @@ export class SessionRuntime {
   private stderrTail: string[] = []
   private interruptFallbackTimer: NodeJS.Timeout | null = null
   private interruptedByUser = false
+
+  /** 等待模型响应阶段的空闲看门狗 */
+  private modelIdleTimer: NodeJS.Timeout | null = null
+  private lastModelActivityAt = 0
+  /** SDK 自动重试 API 请求时的提示信息（不持久化） */
+  private retryNotice: ModelRetryNotice | undefined
 
   /** 运行期间追加指令（steer）的序号，用于 result 时判断是否还有未被回答的追加消息 */
   private steerSeqs: number[] = []
@@ -184,6 +204,10 @@ export class SessionRuntime {
     return this.lastError
   }
 
+  getRetryNotice(): ModelRetryNotice | undefined {
+    return this.retryNotice
+  }
+
   async send(
     text: string,
     images: ImageAttachment[] = [],
@@ -245,6 +269,7 @@ export class SessionRuntime {
       this.running = true
       this.interruptedByUser = false
       this.lastError = undefined
+      this.retryNotice = undefined
       this.callbacks.onState(this.meta, this.running)
       this.flushNow()
     }
@@ -278,6 +303,8 @@ export class SessionRuntime {
     } as unknown as SDKUserMessage)
     this.wakeInput?.()
     this.wakeInput = null
+    // 请求已经发出，开始等待模型响应；看门狗在此期间监控是否有进展
+    this.touchModelActivity()
 
     if (followUp) {
       // 模型正在一次性长回复（如写长文）时，排队消息无法在本次 API 调用中途插入，
@@ -368,12 +395,19 @@ export class SessionRuntime {
     await this.send(trimmed, attachments, fileAttachments)
   }
 
+  /** 让当前 prompt 生成器失效并唤醒它退出 */
+  private discardPrompt(): void {
+    this.generatorSeq += 1
+    const wake = this.wakeInput
+    this.wakeInput = null
+    wake?.()
+  }
+
   /** 中止并清理当前 SDK 会话进程，保留 SessionRuntime 供后续重新启动 */
   private resetQuery(): void {
     const oldQuery = this.q
     this.q = null
-    this.wakeInput?.()
-    this.wakeInput = null
+    this.discardPrompt()
     if (oldQuery) {
       try {
         this.abortController?.abort()
@@ -389,6 +423,8 @@ export class SessionRuntime {
     this.activeStreamMessageId = null
     this.blockOps.clear()
     this.dirty.clear()
+    this.disarmModelWatchdog()
+    this.retryNotice = undefined
     if (this.flushTimer) {
       clearTimeout(this.flushTimer)
       this.flushTimer = null
@@ -423,6 +459,8 @@ export class SessionRuntime {
   }
 
   async stop(): Promise<void> {
+    this.disarmModelWatchdog()
+    this.retryNotice = undefined
     this.resolveAllPending('用户中断了本次操作')
     // 丢弃还没送进 SDK 的追加消息，并让 CLI 取消已排队的追加消息
     this.inputQueue = []
@@ -444,14 +482,17 @@ export class SessionRuntime {
         if (!this.running) return
         this.interruptedByUser = false
         this.preemptedForSteer = false
+        this.disarmModelWatchdog()
         this.finishTurn({
           costUsd: undefined,
           durationMs: undefined,
           stopReason: 'interrupted',
           isError: false
         })
-        this.abortController?.abort()
         this.q = null
+        this.discardPrompt()
+        this.abortController?.abort()
+        this.abortController = null
       }, 4000)
     } else {
       this.finishTurn({ stopReason: 'interrupted', isError: false })
@@ -487,12 +528,15 @@ export class SessionRuntime {
     this.callbacks.onPermissionResolved(requestId)
     if (decision === 'deny') {
       pending.resolve({ behavior: 'deny', message: message || '用户拒绝了此操作' })
+      this.touchModelActivity()
       return
     }
     if (decision === 'allow_session') {
       this.autoAllowedTools.add(pending.toolName)
     }
     pending.resolve({ behavior: 'allow', updatedInput: pending.input })
+    // 等待用户确认期间看门狗处于暂停状态，恢复后重新开始计时
+    this.touchModelActivity()
   }
 
   resolveQuestion(requestId: string, response: QuestionAnswer): void {
@@ -525,6 +569,7 @@ export class SessionRuntime {
       behavior: 'allow',
       updatedInput: { ...pending.input, answers }
     })
+    this.touchModelActivity()
   }
 
   close(): void {
@@ -534,12 +579,13 @@ export class SessionRuntime {
     this.steerSeqs = []
     this.preemptedForSteer = false
     this.resolveAllPending('会话已关闭')
+    this.disarmModelWatchdog()
+    this.retryNotice = undefined
     if (this.flushTimer) clearTimeout(this.flushTimer)
     if (this.persistTimer) clearTimeout(this.persistTimer)
     if (this.interruptFallbackTimer) clearTimeout(this.interruptFallbackTimer)
     this.callbacks.onPersist(this.messages)
-    this.wakeInput?.()
-    this.wakeInput = null
+    this.discardPrompt()
     try {
       this.abortController?.abort()
     } catch {
@@ -550,7 +596,7 @@ export class SessionRuntime {
 
   private updateMeta(patch: Partial<SessionMeta>): void {
     Object.assign(this.meta, patch, { updatedAt: Date.now() })
-    this.callbacks.onState(this.meta, this.running, this.lastError)
+    this.callbacks.onState(this.meta, this.running, this.lastError, this.retryNotice)
   }
 
   private setError(message: string): void {
@@ -561,7 +607,7 @@ export class SessionRuntime {
       last.errorText = last.errorText || message
       this.markDirty(last)
     }
-    this.callbacks.onState(this.meta, this.running, message)
+    this.callbacks.onState(this.meta, this.running, message, this.retryNotice)
   }
 
   private async ensureStarted(): Promise<void> {
@@ -571,14 +617,20 @@ export class SessionRuntime {
     }
 
     const self = this
+    const generation = ++this.generatorSeq
     const prompt = (async function* (): AsyncGenerator<SDKUserMessage> {
-      while (!self.closed) {
+      while (!self.closed && self.generatorSeq === generation) {
         if (self.inputQueue.length === 0) {
           await new Promise<void>((resolve) => {
             self.wakeInput = resolve
           })
+          if (self.closed || self.generatorSeq !== generation) break
         }
-        while (self.inputQueue.length > 0) {
+        while (
+          !self.closed &&
+          self.generatorSeq === generation &&
+          self.inputQueue.length > 0
+        ) {
           yield self.inputQueue.shift()!
         }
       }
@@ -645,6 +697,13 @@ export class SessionRuntime {
 
     if (type === 'system') {
       const subtype = record.subtype as string | undefined
+      if (subtype === 'api_retry') {
+        this.handleApiRetry(record)
+        return
+      }
+      // status=requesting 只是发起请求的状态提示，不能算作“有进展”，否则会无限延长超时
+      if (subtype === 'status' && record.status !== 'compacting') return
+      this.touchModelActivity()
       if (subtype === 'init') {
         const sessionId = record.session_id as string | undefined
         const patch: Partial<SessionMeta> = {}
@@ -653,6 +712,9 @@ export class SessionRuntime {
       }
       return
     }
+
+    // 任何非 api_retry 的 SDK 消息都说明模型或工具仍有进展，重置空闲看门狗
+    this.touchModelActivity()
 
     if (type === 'stream_event') {
       if (record.parent_tool_use_id) return
@@ -677,6 +739,8 @@ export class SessionRuntime {
     }
 
     if (type === 'result') {
+      this.disarmModelWatchdog()
+      this.retryNotice = undefined
       const sessionId = record.session_id as string | undefined
       if (sessionId && sessionId !== this.meta.claudeSessionId) {
         this.updateMeta({ claudeSessionId: sessionId })
@@ -720,6 +784,8 @@ export class SessionRuntime {
         this.persistNow()
         this.flushNow()
         this.callbacks.onState(this.meta, this.running, this.lastError)
+        // CLI 会为追加指令开启新一轮，重新开始等待模型响应
+        this.touchModelActivity()
         return
       }
       if (wasInterrupted) {
@@ -901,9 +967,144 @@ export class SessionRuntime {
         }
       }
     }
+    // 工具结束后即将再次请求模型，恢复空闲计时
+    this.touchModelActivity()
+  }
+
+  /** 当前回合是否还有执行中的工具（工具执行期间不适用模型响应超时） */
+  private hasRunningTool(): boolean {
+    for (let i = this.turnStartIndex; i < this.messages.length; i++) {
+      const message = this.messages[i]
+      if (message.role !== 'assistant') continue
+      for (const block of message.blocks) {
+        if (block.type === 'tool_use' && block.status === 'running') return true
+      }
+    }
+    return false
+  }
+
+  /** 等待用户确认权限/回答问卷、或工具正在执行时暂停看门狗 */
+  private watchdogBlocked(): boolean {
+    return (
+      !this.running ||
+      !this.q ||
+      this.closed ||
+      this.pendingPermissions.size > 0 ||
+      this.pendingQuestions.size > 0 ||
+      this.hasRunningTool()
+    )
+  }
+
+  private disarmModelWatchdog(): void {
+    if (this.modelIdleTimer) {
+      clearTimeout(this.modelIdleTimer)
+      this.modelIdleTimer = null
+    }
+  }
+
+  private scheduleModelWatchdog(delay: number): void {
+    this.disarmModelWatchdog()
+    this.modelIdleTimer = setTimeout(() => {
+      this.modelIdleTimer = null
+      this.onModelWatchdogTimer()
+    }, Math.max(1, delay))
+  }
+
+  /** 有新的模型/工具进展，或刚发出请求时调用，重置空闲计时 */
+  private touchModelActivity(): void {
+    if (!this.running || !this.q || this.closed) return
+    if (this.watchdogBlocked()) {
+      this.disarmModelWatchdog()
+      return
+    }
+    this.lastModelActivityAt = Date.now()
+    if (this.retryNotice) {
+      this.retryNotice = undefined
+      this.callbacks.onState(this.meta, this.running, this.lastError)
+    }
+    this.scheduleModelWatchdog(MODEL_IDLE_TIMEOUT_MS)
+  }
+
+  private onModelWatchdogTimer(): void {
+    if (!this.running || !this.q || this.closed) return
+    if (this.pendingPermissions.size > 0 || this.pendingQuestions.size > 0) return
+    if (this.hasRunningTool()) return
+    const idleMs = Date.now() - this.lastModelActivityAt
+    if (idleMs < MODEL_IDLE_TIMEOUT_MS) {
+      this.scheduleModelWatchdog(MODEL_IDLE_TIMEOUT_MS - idleMs)
+      return
+    }
+    this.handleResponseTimeout(idleMs)
+  }
+
+  /** SDK 对可重试的 API 错误会自动重试，这里把重试状态同步到界面 */
+  private handleApiRetry(record: Record<string, unknown>): void {
+    if (!this.running || !this.q || this.closed) return
+    const attempt = numOrZero(record.attempt)
+    const maxRetries = numOrZero(record.max_retries)
+    this.retryNotice = { attempt, maxRetries }
+    console.warn('[claude] API 请求失败，SDK 准备重试', {
+      sessionId: this.sessionId,
+      attempt,
+      maxRetries,
+      errorStatus: record.error_status ?? null
+    })
+    // 不重置空闲计时：如果重试一直不成功，看门狗会在总空闲时长超限后终止请求
+    this.callbacks.onState(this.meta, this.running, this.lastError, this.retryNotice)
+  }
+
+  /**
+   * 等待模型响应超时：终止卡住的 CLI 子进程并结束本轮，错误会写到最后一条助手消息上。
+   * 下一次发送时 ensureStarted() 会重新拉起 CLI 并恢复会话，无需重开窗口。
+   */
+  private handleResponseTimeout(idleMs: number): void {
+    if (!this.running || !this.q || this.closed) return
+    const seconds = Math.max(1, Math.round(idleMs / 1000))
+    const retried = this.retryNotice
+      ? `（接口已重试 ${Math.max(1, this.retryNotice.attempt)} 次仍无响应）`
+      : ''
+    const message = `等待模型响应超时（${seconds} 秒无返回）${retried}，已自动停止本次请求，可直接重新发送。`
+    console.warn('[claude] 等待模型响应超时，终止当前 CLI 请求', {
+      sessionId: this.sessionId,
+      idleMs,
+      retry: this.retryNotice
+    })
+
+    this.disarmModelWatchdog()
+    this.retryNotice = undefined
+    // 先置空 q，ensureStarted 里的 for-await 收尾时会因为 this.q !== q 跳过重复处理
+    this.q = null
+    this.discardPrompt()
+    this.inputQueue = []
+    this.steerSeqs = []
+    this.preemptedForSteer = false
+    this.interruptedByUser = false
+    this.activeStreamMessageId = null
+    this.blockOps.clear()
+    if (this.interruptFallbackTimer) {
+      clearTimeout(this.interruptFallbackTimer)
+      this.interruptFallbackTimer = null
+    }
+    this.resolveAllPending('等待模型响应超时，操作已取消')
+    this.lastError = message
+    try {
+      this.abortController?.abort()
+    } catch {
+      // 忽略中止失败
+    }
+    this.abortController = null
+    this.finishTurn({
+      costUsd: undefined,
+      durationMs: undefined,
+      stopReason: 'timeout',
+      isError: true,
+      errorText: message
+    })
   }
 
   private finishTurn(info: TurnInfo): void {
+    this.disarmModelWatchdog()
+    this.retryNotice = undefined
     this.applyTurnSummary(info)
     this.running = false
     this.activeStreamMessageId = null
@@ -1034,6 +1235,7 @@ export class SessionRuntime {
         },
         { once: true }
       )
+      this.disarmModelWatchdog()
       this.callbacks.onPermissionRequest(request)
     })
   }
@@ -1073,6 +1275,7 @@ export class SessionRuntime {
         },
         { once: true }
       )
+      this.disarmModelWatchdog()
       this.callbacks.onQuestionRequest(request)
     })
   }
@@ -1201,6 +1404,13 @@ function normalizeQuestions(raw: unknown): QuestionItem[] {
 
 function numOrZero(value: unknown): number {
   return typeof value === 'number' && Number.isFinite(value) ? value : 0
+}
+
+function positiveIntEnv(name: string, fallback: number): number {
+  const raw = process.env[name]
+  if (!raw) return fallback
+  const value = Number(raw)
+  return Number.isFinite(value) && value > 0 ? Math.floor(value) : fallback
 }
 
 const SUPPORTED_IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp'])

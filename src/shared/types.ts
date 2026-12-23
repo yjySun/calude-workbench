@@ -301,9 +301,16 @@ export interface GitLogOptions {
   ref?: string
 }
 
+/** 模型请求遇到可重试错误、SDK 正在自动重试时的状态（仅用于界面提示） */
+export interface ModelRetryNotice {
+  attempt: number
+  maxRetries: number
+}
+
 export interface SessionState extends SessionMeta {
   running: boolean
   error?: string
+  retry?: ModelRetryNotice
 }
 
 export interface PermissionRequest {
