@@ -114,15 +114,29 @@ const errorText = computed(() => {
   return props.message.errorText || '本轮执行出错'
 })
 
-const metaParts = computed<string[]>(() => {
-  const parts: string[] = []
+interface MetaPart {
+  text: string
+  /** 悬停时展示的完整日期时间 */
+  title?: string
+}
+
+const metaParts = computed<MetaPart[]>(() => {
+  if (props.streaming) return []
+  const parts: MetaPart[] = []
+  const timeText = formatMessageTime(props.message.createdAt)
+  if (timeText) {
+    parts.push({
+      text: timeText,
+      title: formatMessageFullTime(props.message.createdAt)
+    })
+  }
   if (props.message.durationMs !== undefined) {
-    parts.push(`${(props.message.durationMs / 1000).toFixed(1)}s`)
+    parts.push({ text: `${(props.message.durationMs / 1000).toFixed(1)}s` })
   }
   if (props.message.costUsd !== undefined) {
-    parts.push(`$${props.message.costUsd.toFixed(4)}`)
+    parts.push({ text: `$${props.message.costUsd.toFixed(4)}` })
   }
-  if (props.message.stopReason === 'interrupted') parts.push('已停止')
+  if (props.message.stopReason === 'interrupted') parts.push({ text: '已停止' })
   return parts
 })
 
@@ -308,7 +322,12 @@ function startEdit(): void {
         </div>
 
         <div v-if="metaParts.length > 0" class="meta-row">
-          <span v-for="(part, i) in metaParts" :key="i" class="meta-part">{{ part }}</span>
+          <span
+            v-for="(part, i) in metaParts"
+            :key="i"
+            class="meta-part"
+            :title="part.title"
+          >{{ part.text }}</span>
         </div>
       </div>
     </template>
