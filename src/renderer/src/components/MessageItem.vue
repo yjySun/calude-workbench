@@ -205,20 +205,20 @@ function startEdit(): void {
               v-if="userText.trim().length > 0 || userImages.length > 0 || userFiles.length > 0"
               class="user-action-btn"
               :class="{ disabled: !canResend }"
-              :title="activeRunning ? '当前对话执行中，完成后可编辑' : '编辑并重新发送'"
-              @click="startEdit"
-            >
-              <Pencil :size="13" />
-            </button>
-            <button
-              v-if="userText.trim().length > 0 || userImages.length > 0 || userFiles.length > 0"
-              class="user-action-btn"
-              :class="{ disabled: !canResend }"
               :title="activeRunning ? '当前对话执行中，完成后可重新发送' : '重新发送'"
               @click="resendMessage"
             >
               <Loader2 v-if="resending" :size="13" class="spin" />
               <RotateCcw v-else :size="13" />
+            </button>
+            <button
+              v-if="userText.trim().length > 0 || userImages.length > 0 || userFiles.length > 0"
+              class="user-action-btn"
+              :class="{ disabled: !canResend }"
+              :title="activeRunning ? '当前对话执行中，完成后可编辑' : '编辑并重新发送'"
+              @click="startEdit"
+            >
+              <Pencil :size="13" />
             </button>
           </div>
           <div
