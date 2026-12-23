@@ -90,7 +90,8 @@ export interface ElectronApi {
   unstageGitPaths(workspaceId: string, paths: string[]): Promise<void>
   /** 源代码管理：放弃指定文件的未暂存改动（未跟踪文件会被删除） */
   discardGitPaths(workspaceId: string, paths: string[]): Promise<void>
-  checkoutBranch(workspaceId: string, branch: string): Promise<void>
+  /** 切换分支（支持远程分支，会自动创建对应的本地跟踪分支），返回实际切到的本地分支名 */
+  checkoutBranch(workspaceId: string, branch: string): Promise<string>
   commitChanges(workspaceId: string, push: boolean): Promise<import('./types').GitCommitResult>
   /** Git 时间线：拉取远程更新到本地（current：当前分支，all：全部分支） */
   pullGitRemote(

@@ -1044,13 +1044,13 @@ export async function loadGitStatus(workspaceId: string, force = false): Promise
 
 export async function checkoutBranch(workspaceId: string, branch: string): Promise<boolean> {
   try {
-    await window.api.checkoutBranch(workspaceId, branch)
+    const switched = await window.api.checkoutBranch(workspaceId, branch)
     await loadGitStatus(workspaceId, true)
     if (state.gitChanges[workspaceId] || state.sourceControlOpen) {
       void loadGitChanges(workspaceId, true)
     }
     refreshGitLogIfVisible(workspaceId)
-    showToast(`已切换到分支 ${branch}`)
+    showToast(`已切换到分支 ${switched || branch}`)
     return true
   } catch (err) {
     showToast(`切换分支失败：${cleanErrorMessage(err)}`)

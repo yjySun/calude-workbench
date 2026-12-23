@@ -15,12 +15,30 @@ const MENU_WIDTH = 224
 const MENU_MAX_HEIGHT = 320
 
 const git = computed(() => state.git[props.workspaceId])
-const branches = computed<string[]>(() => git.value?.branches ?? [])
-const filteredBranches = computed<string[]>(() => {
-  const kw = filter.value.trim().toLowerCase()
-  if (!kw) return branches.value
-  return branches.value.filter((b) => b.toLowerCase().includes(kw))
-})
+const localBranches = computed<string[]>(() => git.value?.branches ?? [])
+
+/** 远程分支名去掉远程前缀后的本地分支名 */
+function localNameOfRemote(remoteBranch: string): string {
+  const slash = remoteBranch.indexOf('/')
+  return slash >= 0 ? remoteBranch.slice(slash + 1) : remoteBranch
+}
+
+/** 只保留本地还没有对应分支的远程分支，避免同一分支重复出现 */
+const remoteBranches = computed<string[]>(() =>
+  (git.value?.remoteBranches ?? []).filter(
+    (b) => !localBranches.value.includes(localNameOfRemote(b))
+  )
+)
+
+const totalBranches = computed(() => localBranches.value.length + remoteBranches.value.length)
+
+const keyword = computed(() => filter.value.trim().toLowerCase())
+function matchKeyword(branch: string): boolean {
+  return !keyword.value || branch.toLowerCase().includes(keyword.value)
+}
+
+const filteredLocalBranches = computed<string[]>(() => localBranches.value.filter(matchKeyword))
+const filteredRemoteBranches = computed<string[]>(() => remoteBranches.value.filter(matchKeyword))
 
 const label = computed<string>(() => {
   const g = git.value
@@ -136,7 +154,7 @@ onBeforeUnmount(() => {
     <Teleport to="body">
       <div v-if="open" class="branch-menu" :style="menuStyle" @mousedown.stop>
         <div class="branch-menu-title">切换分支</div>
-        <div v-if="branches.length > 6" class="branch-search">
+        <div v-if="totalBranches > 6" class="branch-search">
           <Search :size="12" :stroke-width="2" class="branch-search-icon" />
           <input
             v-model="filter"
@@ -149,28 +167,58 @@ onBeforeUnmount(() => {
         <div class="branch-list">
           <div v-if="!git && state.gitLoading[workspaceId]" class="branch-empty">加载中…</div>
           <div v-else-if="!git?.isGit" class="branch-empty">该目录不是 git 仓库</div>
-          <div v-else-if="branches.length === 0" class="branch-empty">暂无本地分支</div>
-          <div v-else-if="filteredBranches.length === 0" class="branch-empty">没有匹配的分支</div>
-          <button
-            v-for="branch in filteredBranches"
-            :key="branch"
-            class="branch-item"
-            :class="{ active: branch === git?.current }"
-            :disabled="switching !== null"
-            :title="branch"
-            @click="onPick(branch)"
+          <div v-else-if="totalBranches === 0" class="branch-empty">暂无可用分支</div>
+          <div
+            v-else-if="filteredLocalBranches.length === 0 && filteredRemoteBranches.length === 0"
+            class="branch-empty"
           >
-            <span class="branch-check">
-              <Check v-if="branch === git?.current" :size="12" :stroke-width="2.6" />
-            </span>
-            <span class="branch-item-name">{{ branch }}</span>
-            <Loader2
-              v-if="switching === branch"
-              :size="12"
-              :stroke-width="2.4"
-              class="branch-spin"
-            />
-          </button>
+            没有匹配的分支
+          </div>
+          <template v-if="filteredLocalBranches.length > 0">
+            <div v-if="remoteBranches.length > 0" class="branch-group-title">本地分支</div>
+            <button
+              v-for="branch in filteredLocalBranches"
+              :key="branch"
+              class="branch-item"
+              :class="{ active: branch === git?.current }"
+              :disabled="switching !== null"
+              :title="branch"
+              @click="onPick(branch)"
+            >
+              <span class="branch-check">
+                <Check v-if="branch === git?.current" :size="12" :stroke-width="2.6" />
+              </span>
+              <span class="branch-item-name">{{ branch }}</span>
+              <Loader2
+                v-if="switching === branch"
+                :size="12"
+                :stroke-width="2.4"
+                class="branch-spin"
+              />
+            </button>
+          </template>
+          <template v-if="filteredRemoteBranches.length > 0">
+            <div v-if="localBranches.length > 0" class="branch-group-title">远程分支</div>
+            <button
+              v-for="branch in filteredRemoteBranches"
+              :key="branch"
+              class="branch-item remote"
+              :disabled="switching !== null"
+              :title="`${branch}（切换后创建本地分支 ${localNameOfRemote(branch)}）`"
+              @click="onPick(branch)"
+            >
+              <span class="branch-check">
+                <Loader2
+                  v-if="switching === branch"
+                  :size="12"
+                  :stroke-width="2.4"
+                  class="branch-spin"
+                />
+              </span>
+              <span class="branch-item-name">{{ branch }}</span>
+              <span v-if="switching !== branch" class="branch-item-tag">远程</span>
+            </button>
+          </template>
         </div>
       </div>
     </Teleport>
@@ -301,6 +349,28 @@ onBeforeUnmount(() => {
 .branch-empty {
   padding: 8px 7px;
   font-size: 12px;
+  color: var(--text-muted);
+}
+
+.branch-group-title {
+  padding: 6px 7px 3px;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  color: var(--text-faint);
+  user-select: none;
+}
+
+.branch-group-title:first-child {
+  padding-top: 2px;
+}
+
+.branch-item-tag {
+  flex-shrink: 0;
+  font-size: 10px;
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: var(--bg-active);
   color: var(--text-muted);
 }
 

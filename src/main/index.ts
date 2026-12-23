@@ -572,6 +572,7 @@ async function readGitStatus(workspacePath: string): Promise<GitStatus> {
     isGit: false,
     current: null,
     branches: [],
+    remoteBranches: [],
     dirty: false,
     changedFiles: 0,
     ahead: 0,
@@ -624,6 +625,21 @@ async function readGitStatus(workspacePath: string): Promise<GitStatus> {
   }
   if (current && !branches.includes(current)) branches.unshift(current)
 
+  let remoteBranches: string[] = []
+  try {
+    const output = await runGit([
+      'for-each-ref',
+      '--sort=-committerdate',
+      '--format=%(refname:short)',
+      'refs/remotes'
+    ])
+    remoteBranches = output
+      ? output.split('\n').filter((name) => name && !name.endsWith('/HEAD'))
+      : []
+  } catch {
+    remoteBranches = []
+  }
+
   let changedFiles = 0
   try {
     const statusOut = await runGit(['status', '--porcelain', '-uall'])
@@ -649,6 +665,7 @@ async function readGitStatus(workspacePath: string): Promise<GitStatus> {
     current,
     detachedSha,
     branches,
+    remoteBranches,
     dirty: changedFiles > 0,
     changedFiles,
     ahead,
@@ -656,13 +673,36 @@ async function readGitStatus(workspacePath: string): Promise<GitStatus> {
   }
 }
 
-async function checkoutWorkspaceBranch(workspacePath: string, branch: string): Promise<void> {
+/** 远程分支 origin/feature -> 本地分支名 feature */
+function localNameOfRemoteBranch(remoteBranch: string): string {
+  const slash = remoteBranch.indexOf('/')
+  return slash >= 0 ? remoteBranch.slice(slash + 1) : remoteBranch
+}
+
+/** 切换到指定分支（支持本地分支与远程分支），返回实际切到的本地分支名 */
+async function checkoutWorkspaceBranch(workspacePath: string, branch: string): Promise<string> {
   if (!branch || branch.startsWith('-')) throw new Error('无效的分支名')
   const status = await readGitStatus(workspacePath)
   if (!status.isGit) throw new Error('该目录不是 git 仓库')
-  if (!status.branches.includes(branch)) throw new Error(`分支不存在：${branch}`)
+  const isLocal = status.branches.includes(branch)
+  const isRemote = !isLocal && status.remoteBranches.includes(branch)
+  if (!isLocal && !isRemote) throw new Error(`分支不存在：${branch}`)
+
+  let target = branch
+  let args: string[]
+  if (isRemote) {
+    const localName = localNameOfRemoteBranch(branch)
+    if (!localName || localName === branch) throw new Error(`无效的远程分支：${branch}`)
+    target = localName
+    args = status.branches.includes(localName)
+      ? ['checkout', localName]
+      : ['checkout', '--track', '-b', localName, branch]
+  } else {
+    args = ['checkout', branch]
+  }
+
   try {
-    await execFileAsync('git', ['-C', workspacePath, 'checkout', branch], {
+    await execFileAsync('git', ['-C', workspacePath, ...args], {
       encoding: 'utf8',
       timeout: 15_000,
       env: gitEnv()
@@ -673,6 +713,7 @@ async function checkoutWorkspaceBranch(workspacePath: string, branch: string): P
     const lines = detail.split('\n').filter(Boolean).slice(0, 3).join('\n')
     throw new Error(lines || `切换到分支 ${branch} 失败`)
   }
+  return target
 }
 
 /** git 及其 hooks（husky/lint-staged）需要 node/pnpm，补齐 GUI 启动缺失的 PATH */
@@ -2587,6 +2628,7 @@ function registerIpc(): void {
         isGit: false,
         current: null,
         branches: [],
+        remoteBranches: [],
         dirty: false,
         changedFiles: 0,
         ahead: 0,

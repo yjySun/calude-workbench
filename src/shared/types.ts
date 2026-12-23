@@ -123,6 +123,8 @@ export interface GitStatus {
   detachedSha?: string
   /** 本地分支列表（按最近提交时间排序） */
   branches: string[]
+  /** 远程分支列表（形如 origin/feature，已排除 * /HEAD；按最近提交时间排序） */
+  remoteBranches: string[]
   /** 是否有未提交的改动 */
   dirty: boolean
   /** 未提交改动的文件数量 */

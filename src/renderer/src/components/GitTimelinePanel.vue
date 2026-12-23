@@ -33,6 +33,7 @@ import type {
   GitPullScope
 } from '@shared/types'
 import {
+  checkoutBranch,
   loadGitLog,
   loadGitStatus,
   pullGitRemote,
@@ -40,6 +41,7 @@ import {
   showToast,
   state
 } from '../store'
+import BranchSwitcher from './BranchSwitcher.vue'
 
 const props = defineProps<{ workspaceId: string }>()
 
@@ -98,9 +100,32 @@ function formatFullTime(ts: number): string {
 
 function refTitle(ref: GitCommitRef): string {
   if (ref.type === 'head') return `当前分支：${ref.name}`
-  if (ref.type === 'branch') return `分支：${ref.name}`
-  if (ref.type === 'remote') return `远程分支：${ref.name}`
+  if (ref.type === 'branch') return `分支：${ref.name}（点击切换）`
+  if (ref.type === 'remote') return `远程分支：${ref.name}（点击切换到对应本地分支）`
   return `标签：${ref.name}`
+}
+
+/** 提交上的分支引用是否可点击切换 */
+function isSwitchableRef(ref: GitCommitRef): boolean {
+  if (ref.type !== 'branch' && ref.type !== 'remote') return false
+  return ref.name !== git.value?.current
+}
+
+const switchingRef = ref<string | null>(null)
+
+async function onSwitchRef(ref: GitCommitRef): Promise<void> {
+  if (switchingRef.value || !isSwitchableRef(ref)) return
+  switchingRef.value = ref.name
+  hideHoverCardNow()
+  try {
+    const ok = await checkoutBranch(props.workspaceId, ref.name)
+    if (ok) {
+      expandedHash.value = null
+      closeCommitDiff()
+    }
+  } finally {
+    switchingRef.value = null
+  }
 }
 
 function isHeadCommit(commit: GitCommit): boolean {
@@ -578,6 +603,8 @@ function closePanel(): void {
 
 function onKeydown(e: KeyboardEvent): void {
   if (e.key !== 'Escape') return
+  // 分支切换菜单打开时，Esc 交给 BranchSwitcher 关闭菜单，不关闭整个时间线
+  if (document.querySelector('.branch-menu')) return
   if (pullMenuOpen.value) {
     closePullMenu()
     e.stopPropagation()
@@ -685,7 +712,8 @@ onBeforeUnmount(() => {
     </header>
 
     <div class="tl-meta">
-      <span class="tl-branch" :title="`当前分支：${branchLabel || '-'}`">
+      <BranchSwitcher v-if="git?.isGit" :workspace-id="workspaceId" />
+      <span v-else class="tl-branch" :title="`当前分支：${branchLabel || '-'}`">
         <GitBranch :size="12" />
         <span class="tl-branch-name">{{ branchLabel || '—' }}</span>
       </span>
@@ -795,10 +823,21 @@ onBeforeUnmount(() => {
                     v-for="ref in commit.refs.slice(0, 2)"
                     :key="`${ref.type}:${ref.name}`"
                     class="tl-ref"
-                    :class="`tl-ref-${ref.type}`"
+                    :class="[
+                      `tl-ref-${ref.type}`,
+                      { switchable: isSwitchableRef(ref), switching: switchingRef === ref.name }
+                    ]"
+                    :title="refTitle(ref)"
+                    @click.stop="onSwitchRef(ref)"
                   >
+                    <Loader2
+                      v-if="switchingRef === ref.name"
+                      :size="10"
+                      :stroke-width="2.4"
+                      class="spin"
+                    />
                     <GitBranch
-                      v-if="ref.type === 'head' || ref.type === 'branch'"
+                      v-else-if="ref.type === 'head' || ref.type === 'branch'"
                       :size="10"
                       :stroke-width="2.2"
                     />
@@ -1076,11 +1115,21 @@ onBeforeUnmount(() => {
           v-for="ref in hoverCard.commit.refs"
           :key="`${ref.type}:${ref.name}`"
           class="tl-ref"
-          :class="`tl-ref-${ref.type}`"
+          :class="[
+            `tl-ref-${ref.type}`,
+            { switchable: isSwitchableRef(ref), switching: switchingRef === ref.name }
+          ]"
           :title="refTitle(ref)"
+          @click="onSwitchRef(ref)"
         >
+          <Loader2
+            v-if="switchingRef === ref.name"
+            :size="11"
+            :stroke-width="2.4"
+            class="spin"
+          />
           <GitBranch
-            v-if="ref.type === 'head' || ref.type === 'branch'"
+            v-else-if="ref.type === 'head' || ref.type === 'branch'"
             :size="11"
             :stroke-width="2.2"
           />
@@ -1322,6 +1371,15 @@ onBeforeUnmount(() => {
   background: var(--bg-subtle);
   font-size: 11px;
   color: var(--text-muted);
+}
+
+.tl-meta :deep(.branch-switcher) {
+  min-width: 0;
+  flex-shrink: 1;
+}
+
+.tl-meta :deep(.branch-pill) {
+  max-width: 140px;
 }
 
 .tl-branch {
@@ -1608,6 +1666,21 @@ onBeforeUnmount(() => {
 
 .tl-ref svg {
   flex-shrink: 0;
+}
+
+.tl-ref.switchable {
+  cursor: pointer;
+  transition: filter 0.12s, opacity 0.12s;
+}
+
+.tl-ref.switchable:hover {
+  filter: brightness(0.95);
+  text-decoration: underline;
+}
+
+.tl-ref.switching {
+  cursor: default;
+  opacity: 0.75;
 }
 
 .tl-ref-name {
