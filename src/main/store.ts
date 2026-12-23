@@ -183,6 +183,15 @@ export class Store {
     this.writeIndex()
   }
 
+  /** 仅重命名，不改动 updatedAt，避免影响排序与「最近更新」判断 */
+  setSessionTitle(id: string, title: string): SessionMeta | undefined {
+    const meta = this.index.sessions.find((s) => s.id === id)
+    if (!meta) return undefined
+    meta.title = title
+    this.writeIndex()
+    return meta
+  }
+
   updateSession(id: string, patch: Partial<SessionMeta>): SessionMeta | undefined {
     const meta = this.index.sessions.find((s) => s.id === id)
     if (!meta) return undefined

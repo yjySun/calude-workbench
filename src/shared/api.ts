@@ -37,6 +37,7 @@ export interface ElectronApi {
   setWorkspaceArchived(id: string, archived: boolean): Promise<void>
   createSession(workspaceId: string): Promise<SessionState>
   deleteSession(id: string): Promise<void>
+  setSessionTitle(id: string, title: string): Promise<void>
   setSessionArchived(id: string, archived: boolean): Promise<void>
   getSession(id: string): Promise<SessionDetail>
   send(

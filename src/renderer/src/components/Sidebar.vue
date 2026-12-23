@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   Archive,
   ArchiveRestore,
@@ -12,6 +12,7 @@ import {
   FolderOpen,
   Loader2,
   MessageCircleQuestionMark,
+  Pencil,
   Plus,
   Search,
   Server,
@@ -31,6 +32,7 @@ import {
   openProviderDialog,
   removeRecentWorkspace,
   removeWorkspace,
+  renameSession,
   reorderSessions,
   reorderWorkspaces,
   selectSession,
@@ -59,6 +61,43 @@ const CONTEXT_MENU_WIDTH = 168
 
 const selectedSessionIds = ref<Set<string>>(new Set())
 const selectionAnchorId = ref<string | null>(null)
+
+/* 会话重命名：行内输入框 */
+const editingSessionId = ref<string | null>(null)
+const editingTitle = ref('')
+let renameInput: HTMLInputElement | null = null
+
+function setRenameInput(el: unknown): void {
+  if (el instanceof HTMLInputElement) renameInput = el
+}
+
+function startRename(session: SessionState): void {
+  closeContextMenu()
+  editingSessionId.value = session.id
+  editingTitle.value = session.title
+  void nextTick(() => {
+    renameInput?.focus()
+    renameInput?.select()
+  })
+}
+
+function finishRename(): void {
+  editingSessionId.value = null
+  renameInput = null
+}
+
+function cancelRename(): void {
+  if (!editingSessionId.value) return
+  finishRename()
+}
+
+async function commitRename(sessionId: string): Promise<void> {
+  if (editingSessionId.value !== sessionId) return
+  const title = editingTitle.value.trim()
+  finishRename()
+  if (!title) return
+  await renameSession(sessionId, title)
+}
 
 function closeContextMenu(): void {
   contextMenu.value = null
@@ -545,7 +584,11 @@ function onSessionContextMenu(e: MouseEvent, session: SessionState): void {
   const activeCount = ids.filter((id) => !state.sessions[id]?.archived).length
   const archivedCount = ids.length - activeCount
   const itemCount =
-    (activeCount > 0 ? 1 : 0) + (archivedCount > 0 ? 1 : 0) + 1 + (ids.length > 1 ? 1 : 0)
+    (ids.length === 1 ? 1 : 0) +
+    (activeCount > 0 ? 1 : 0) +
+    (archivedCount > 0 ? 1 : 0) +
+    1 +
+    (ids.length > 1 ? 1 : 0)
   const dividerCount = 1 + (ids.length > 1 ? 1 : 0)
   const height = 8 + itemCount * 28 + dividerCount * 9
   const x = Math.min(e.clientX, window.innerWidth - CONTEXT_MENU_WIDTH - 8)
@@ -583,6 +626,13 @@ async function archiveSessions(ids: string[], archived: boolean): Promise<void> 
   clearSelection()
   const verb = archived ? '已归档' : '已取消归档'
   showToast(ids.length > 1 ? `${verb} ${ids.length} 个对话` : `${verb}对话`)
+}
+
+function onContextRename(): void {
+  const sessions = contextSessions.value
+  closeContextMenu()
+  if (sessions.length !== 1) return
+  startRename(sessions[0])
 }
 
 function onContextArchive(archived: boolean): void {
@@ -696,7 +746,7 @@ function onWorkspaceDrop(e: DragEvent, ws: Workspace): void {
 }
 
 function onSessionDragStart(e: DragEvent, session: SessionState): void {
-  if (e.target instanceof Element && e.target.closest('button')) {
+  if (e.target instanceof Element && e.target.closest('button, input')) {
     e.preventDefault()
     return
   }
@@ -850,13 +900,31 @@ function onSessionDrop(e: DragEvent, session: SessionState): void {
           class="session-item"
           :class="{
             active: state.activeSessionId === session.id,
-            selected: isSelected(session.id)
+            selected: isSelected(session.id),
+            editing: editingSessionId === session.id
           }"
           :title="`${workspaceName(session.workspaceId)} / ${session.title}`"
           @click="onSessionClick($event, session)"
           @contextmenu="onSessionContextMenu($event, session)"
         >
-          <span class="session-title">{{ session.title }}</span>
+          <input
+            v-if="editingSessionId === session.id"
+            :ref="setRenameInput"
+            v-model="editingTitle"
+            class="session-title-input"
+            type="text"
+            maxlength="100"
+            spellcheck="false"
+            aria-label="重命名会话"
+            @click.stop
+            @mousedown.stop
+            @blur="commitRename(session.id)"
+            @keydown.enter.prevent="commitRename(session.id)"
+            @keydown.esc.prevent.stop="cancelRename"
+          />
+          <span v-else class="session-title" @dblclick.stop="startRename(session)">{{
+            session.title
+          }}</span>
           <span v-if="state.unread[session.id]" class="unread-dot" title="有新回复"></span>
           <span v-if="session.running" class="running-spinner-wrap" title="正在执行" @click.stop>
             <Loader2 :size="12" :stroke-width="2.4" class="running-spinner" />
@@ -1002,6 +1070,7 @@ function onSessionDrop(e: DragEvent, session: SessionState): void {
               active: state.activeSessionId === session.id,
               selected: isSelected(session.id),
               running: session.running,
+              editing: editingSessionId === session.id,
               'drag-source': dragKind === 'session' && draggingSessionId === session.id,
               'drop-before':
                 dragKind === 'session' && dropSession?.id === session.id && dropSession.position === 'before',
@@ -1016,7 +1085,24 @@ function onSessionDrop(e: DragEvent, session: SessionState): void {
             @drop="onSessionDrop($event, session)"
             @dragend="resetDrag"
           >
-            <span class="session-title">{{ session.title }}</span>
+            <input
+              v-if="editingSessionId === session.id"
+              :ref="setRenameInput"
+              v-model="editingTitle"
+              class="session-title-input"
+              type="text"
+              maxlength="100"
+              spellcheck="false"
+              aria-label="重命名会话"
+              @click.stop
+              @mousedown.stop
+              @blur="commitRename(session.id)"
+              @keydown.enter.prevent="commitRename(session.id)"
+              @keydown.esc.prevent.stop="cancelRename"
+            />
+            <span v-else class="session-title" @dblclick.stop="startRename(session)">{{
+              session.title
+            }}</span>
             <span
               v-if="sessionPendingInput(session.id) === 'question'"
               class="pending-input"
@@ -1098,6 +1184,14 @@ function onSessionDrop(e: DragEvent, session: SessionState): void {
         </button>
       </template>
       <template v-else>
+        <button
+          v-if="contextSessionCount === 1"
+          class="context-item"
+          @click="onContextRename"
+        >
+          <Pencil :size="13" :stroke-width="1.8" />
+          <span>重命名</span>
+        </button>
         <button
           v-if="contextActiveIds.length > 0"
           class="context-item"
@@ -1822,6 +1916,26 @@ function onSessionDrop(e: DragEvent, session: SessionState): void {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.session-title-input {
+  flex: 1;
+  min-width: 0;
+  height: 21px;
+  padding: 0 4px;
+  border: 1px solid var(--accent);
+  border-radius: 4px;
+  outline: none;
+  background: var(--bg-elevated);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 12.5px;
+  user-select: text;
+}
+
+.session-item.editing .session-actions,
+.session-item.editing .session-time {
+  display: none;
 }
 
 .session-time {

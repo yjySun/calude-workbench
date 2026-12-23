@@ -627,6 +627,20 @@ export async function deleteSessions(sessionIds: string[]): Promise<void> {
   }
 }
 
+export async function renameSession(sessionId: string, title: string): Promise<void> {
+  const session = state.sessions[sessionId]
+  const next = title.trim()
+  if (!session || !next || next === session.title) return
+  const prev = session.title
+  session.title = next
+  try {
+    await window.api.setSessionTitle(sessionId, next)
+  } catch (err) {
+    session.title = prev
+    showToast(cleanErrorMessage(err))
+  }
+}
+
 export async function setSessionArchived(sessionId: string, archived: boolean): Promise<void> {
   const session = state.sessions[sessionId]
   if (!session) return

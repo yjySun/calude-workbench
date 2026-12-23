@@ -2436,6 +2436,20 @@ function registerIpc(): void {
     }
   })
 
+  ipcMain.handle(
+    'session:setTitle',
+    ({ }, payload: { sessionId: string; title: string }) => {
+      const title = String(payload?.title ?? '').trim().slice(0, 200)
+      if (!title) throw new Error('标题不能为空')
+      const meta = store.setSessionTitle(payload.sessionId, title)
+      if (!meta) throw new Error('会话不存在')
+      // 运行中的会话持有 meta 副本，同步标题，避免下一次状态回调把它覆盖掉
+      const runtime = runtimes.get(meta.id)
+      if (runtime) runtime.getMeta().title = title
+      send('session:state', { sessionId: meta.id, state: sessionState(meta) } satisfies SessionPatch)
+    }
+  )
+
   ipcMain.handle('session:setArchived', ({ }, payload: { sessionId: string; archived: boolean }) => {
     const meta = store.updateSession(payload.sessionId, {
       archived: payload.archived ? true : undefined
