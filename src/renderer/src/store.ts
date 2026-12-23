@@ -1132,7 +1132,7 @@ export function setSourceControlOpen(open: boolean): void {
 
 const GIT_LOG_PAGE_SIZE = 50
 const GIT_LOG_MAX_REFRESH = 200
-const gitLogPending = new Map<string, { all?: boolean }>()
+const gitLogPending = new Map<string, { all?: boolean; ref?: string }>()
 const gitLogSeq = new Map<string, number>()
 
 export function toggleGitTimeline(): void {
@@ -1157,30 +1157,34 @@ function refreshGitLogIfVisible(workspaceId: string): void {
 
 export async function loadGitLog(
   workspaceId: string,
-  options: { force?: boolean; more?: boolean; all?: boolean } = {}
+  options: { force?: boolean; more?: boolean; all?: boolean; ref?: string | null } = {}
 ): Promise<void> {
   if (!workspaceId) return
   const prev = state.gitLog[workspaceId]
   const scope: GitLogScope =
     options.all === undefined ? (prev?.scope === 'all' ? 'all' : 'head') : options.all ? 'all' : 'head'
+  const ref = scope === 'head' ? options.ref?.trim() || undefined : undefined
+  const sameTarget = (log: GitLog | undefined): boolean =>
+    Boolean(log && log.scope === scope && (scope === 'all' || (log.ref ?? undefined) === ref))
 
   if (options.more) {
-    if (!prev || prev.scope !== scope || !prev.hasMore) return
+    if (!prev || !sameTarget(prev) || !prev.hasMore) return
     if (state.gitLogMoreLoading[workspaceId] || state.gitLogLoading[workspaceId]) return
     state.gitLogMoreLoading[workspaceId] = true
     try {
       const next = await window.api.getGitLog(workspaceId, {
         limit: GIT_LOG_PAGE_SIZE,
         skip: prev.commits.length,
-        all: scope === 'all'
+        all: scope === 'all',
+        ref
       })
       const cur = state.gitLog[workspaceId]
-      if (cur && cur.scope === scope) {
-        const seen = new Set(cur.commits.map((c) => c.hash))
+      if (sameTarget(cur)) {
+        const seen = new Set(cur!.commits.map((c) => c.hash))
         state.gitLog[workspaceId] = {
           ...next,
           // 分页期间出现新提交时，跳过已经展示过的条目
-          commits: [...cur.commits, ...next.commits.filter((c) => !seen.has(c.hash))]
+          commits: [...cur!.commits, ...next.commits.filter((c) => !seen.has(c.hash))]
         }
       }
     } catch (err) {
@@ -1193,16 +1197,16 @@ export async function loadGitLog(
   }
 
   if (state.gitLogLoading[workspaceId] || state.gitLogMoreLoading[workspaceId]) {
-    if (options.force) gitLogPending.set(workspaceId, { all: options.all })
+    if (options.force) gitLogPending.set(workspaceId, { all: options.all, ref })
     return
   }
-  if (!options.force && prev && prev.scope === scope) return
+  if (!options.force && sameTarget(prev)) return
 
   const seq = (gitLogSeq.get(workspaceId) ?? 0) + 1
   gitLogSeq.set(workspaceId, seq)
   state.gitLogLoading[workspaceId] = true
   try {
-    const sameScope = Boolean(prev && prev.scope === scope)
+    const sameScope = sameTarget(prev)
     // 刷新时保留已「加载更多」的范围，避免列表回缩
     const limit = sameScope
       ? Math.min(GIT_LOG_MAX_REFRESH, Math.max(GIT_LOG_PAGE_SIZE, prev?.commits.length ?? 0))
@@ -1210,7 +1214,8 @@ export async function loadGitLog(
     const log = await window.api.getGitLog(workspaceId, {
       limit,
       skip: 0,
-      all: scope === 'all'
+      all: scope === 'all',
+      ref
     })
     if (gitLogSeq.get(workspaceId) !== seq) return
     state.gitLog[workspaceId] = log
@@ -1227,7 +1232,7 @@ function runPendingGitLog(workspaceId: string): void {
   if (!pending) return
   gitLogPending.delete(workspaceId)
   if (state.gitLogLoading[workspaceId] || state.gitLogMoreLoading[workspaceId]) return
-  void loadGitLog(workspaceId, { force: true, all: pending.all })
+  void loadGitLog(workspaceId, { force: true, all: pending.all, ref: pending.ref })
 }
 
 /** 拉取工作区的暂存 / 未暂存改动列表 */

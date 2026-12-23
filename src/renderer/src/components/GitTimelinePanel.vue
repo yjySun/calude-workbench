@@ -33,7 +33,6 @@ import type {
   GitPullScope
 } from '@shared/types'
 import {
-  checkoutBranch,
   loadGitLog,
   loadGitStatus,
   pullGitRemote,
@@ -99,33 +98,23 @@ function formatFullTime(ts: number): string {
 }
 
 function refTitle(ref: GitCommitRef): string {
-  if (ref.type === 'head') return `当前分支：${ref.name}`
-  if (ref.type === 'branch') return `分支：${ref.name}（点击切换）`
-  if (ref.type === 'remote') return `远程分支：${ref.name}（点击切换到对应本地分支）`
+  if (ref.type === 'head') return `当前分支：${ref.name}（点击查看该分支提交记录）`
+  if (ref.type === 'branch') return `分支：${ref.name}（点击查看该分支提交记录）`
+  if (ref.type === 'remote') return `远程分支：${ref.name}（点击查看该分支提交记录）`
   return `标签：${ref.name}`
 }
 
-/** 提交上的分支引用是否可点击切换 */
-function isSwitchableRef(ref: GitCommitRef): boolean {
-  if (ref.type !== 'branch' && ref.type !== 'remote') return false
-  return ref.name !== git.value?.current
+/** 提交上的分支引用是否可点击查看该分支历史（只是查看，不会切换工作区分支） */
+function isViewableRef(ref: GitCommitRef): boolean {
+  return ref.type === 'head' || ref.type === 'branch' || ref.type === 'remote'
 }
 
-const switchingRef = ref<string | null>(null)
+/** 当前时间线正在查看的分支（null 表示跟随当前分支 HEAD） */
+const viewRef = ref<string | null>(null)
 
-async function onSwitchRef(ref: GitCommitRef): Promise<void> {
-  if (switchingRef.value || !isSwitchableRef(ref)) return
-  switchingRef.value = ref.name
-  hideHoverCardNow()
-  try {
-    const ok = await checkoutBranch(props.workspaceId, ref.name)
-    if (ok) {
-      expandedHash.value = null
-      closeCommitDiff()
-    }
-  } finally {
-    switchingRef.value = null
-  }
+function onViewRef(ref: GitCommitRef): void {
+  if (!isViewableRef(ref)) return
+  onViewBranch(ref.type === 'head' ? null : ref.name)
 }
 
 function isHeadCommit(commit: GitCommit): boolean {
@@ -153,11 +142,24 @@ const loadingMore = computed<boolean>(() => Boolean(state.gitLogMoreLoading[prop
 const scope = ref<GitLogScope>(log.value?.scope === 'all' ? 'all' : 'head')
 const filter = ref('')
 
-/** 仅展示与当前切换范围一致的缓存，避免切换时短暂显示另一范围的数据 */
+/** 仅展示与当前查询目标（范围 + 分支）一致的缓存，避免切换时短暂显示旧数据 */
 const currentLog = computed(() => {
   const l = log.value
-  return l && l.scope === scope.value ? l : undefined
+  if (!l || l.scope !== scope.value) return undefined
+  if (scope.value === 'all') return l
+  return (l.ref ?? null) === (viewRef.value ?? null) ? l : undefined
 })
+
+function logRefParam(): string | undefined {
+  return scope.value === 'head' ? viewRef.value ?? undefined : undefined
+}
+
+function isViewingRef(ref: GitCommitRef): boolean {
+  if (scope.value !== 'head') return false
+  if (ref.type === 'head') return viewRef.value === null
+  if (ref.type === 'branch' || ref.type === 'remote') return viewRef.value === ref.name
+  return false
+}
 const commits = computed<GitCommit[]>(() => currentLog.value?.commits ?? [])
 const filteredCommits = computed<GitCommit[]>(() => {
   const kw = filter.value.trim().toLowerCase()
@@ -177,6 +179,8 @@ const branchLabel = computed<string>(() => {
   if (g.current) return g.current
   return g.detachedSha ? `@${g.detachedSha}` : 'detached'
 })
+
+const viewingBranchLabel = computed<string>(() => viewRef.value ?? branchLabel.value)
 
 const countLabel = computed<string>(() => {
   const l = currentLog.value
@@ -577,13 +581,21 @@ function onDocMousedown(e: MouseEvent): void {
 // ---- 加载 / 切换 / 快捷键 ----
 
 function refreshNow(): void {
-  void loadGitLog(props.workspaceId, { force: true, all: scope.value === 'all' })
+  void loadGitLog(props.workspaceId, {
+    force: true,
+    all: scope.value === 'all',
+    ref: logRefParam()
+  })
   void loadGitStatus(props.workspaceId, true)
 }
 
 function loadMore(): void {
   if (loadingMore.value) return
-  void loadGitLog(props.workspaceId, { more: true, all: scope.value === 'all' })
+  void loadGitLog(props.workspaceId, {
+    more: true,
+    all: scope.value === 'all',
+    ref: logRefParam()
+  })
 }
 
 function setScope(next: GitLogScope): void {
@@ -593,7 +605,26 @@ function setScope(next: GitLogScope): void {
   filter.value = ''
   expandedHash.value = null
   closeCommitDiff()
-  void loadGitLog(props.workspaceId, { force: true, all: next === 'all' })
+  void loadGitLog(props.workspaceId, {
+    force: true,
+    all: next === 'all',
+    ref: next === 'head' ? viewRef.value ?? undefined : undefined
+  })
+}
+
+function onViewBranch(branch: string | null): void {
+  if (scope.value === 'head' && (viewRef.value ?? null) === branch && currentLog.value) return
+  hideHoverCardNow()
+  scope.value = 'head'
+  viewRef.value = branch
+  filter.value = ''
+  expandedHash.value = null
+  closeCommitDiff()
+  void loadGitLog(props.workspaceId, {
+    force: true,
+    all: false,
+    ref: branch ?? undefined
+  })
 }
 
 function closePanel(): void {
@@ -632,7 +663,19 @@ watch(
     filter.value = ''
     const cached = state.gitLog[id]
     scope.value = cached?.scope === 'all' ? 'all' : 'head'
+    viewRef.value = cached?.scope === 'head' ? cached.ref ?? null : null
     if (id) refreshNow()
+  }
+)
+
+/** 正在查看的分支被删除后回退到当前分支 */
+watch(
+  () => git.value,
+  (g) => {
+    const ref = viewRef.value
+    if (!ref || !g?.isGit) return
+    if (g.branches.includes(ref) || g.remoteBranches.includes(ref)) return
+    onViewBranch(null)
   }
 )
 
@@ -641,6 +684,7 @@ let pollTimer: ReturnType<typeof setInterval> | null = null
 onMounted(() => {
   const cached = state.gitLog[props.workspaceId]
   scope.value = cached?.scope === 'all' ? 'all' : 'head'
+  viewRef.value = cached?.scope === 'head' ? cached.ref ?? null : null
   refreshNow()
   document.addEventListener('keydown', onKeydown, true)
   document.addEventListener('mousedown', onDocMousedown)
@@ -648,7 +692,11 @@ onMounted(() => {
   // 面板打开期间定期刷新，捕获在终端或外部工具里产生的新提交
   pollTimer = setInterval(() => {
     if (document.hidden || loading.value || activeFile.value) return
-    void loadGitLog(props.workspaceId, { force: true, all: scope.value === 'all' })
+    void loadGitLog(props.workspaceId, {
+      force: true,
+      all: scope.value === 'all',
+      ref: logRefParam()
+    })
   }, 5000)
 })
 
@@ -712,7 +760,13 @@ onBeforeUnmount(() => {
     </header>
 
     <div class="tl-meta">
-      <BranchSwitcher v-if="git?.isGit" :workspace-id="workspaceId" />
+      <BranchSwitcher
+        v-if="git?.isGit"
+        :workspace-id="workspaceId"
+        view-only
+        :model-value="viewRef"
+        @view="onViewBranch"
+      />
       <span v-else class="tl-branch" :title="`当前分支：${branchLabel || '-'}`">
         <GitBranch :size="12" />
         <span class="tl-branch-name">{{ branchLabel || '—' }}</span>
@@ -724,10 +778,10 @@ onBeforeUnmount(() => {
           class="tl-scope-btn"
           :class="{ active: scope === 'head' }"
           :aria-selected="scope === 'head'"
-          title="仅查看当前分支的提交"
+          :title="`仅查看分支 ${viewingBranchLabel || ''} 的提交记录`.trim()"
           @click="setScope('head')"
         >
-          当前分支
+          分支历史
         </button>
         <button
           type="button"
@@ -825,19 +879,13 @@ onBeforeUnmount(() => {
                     class="tl-ref"
                     :class="[
                       `tl-ref-${ref.type}`,
-                      { switchable: isSwitchableRef(ref), switching: switchingRef === ref.name }
+                      { viewable: isViewableRef(ref), viewing: isViewingRef(ref) }
                     ]"
                     :title="refTitle(ref)"
-                    @click.stop="onSwitchRef(ref)"
+                    @click.stop="onViewRef(ref)"
                   >
-                    <Loader2
-                      v-if="switchingRef === ref.name"
-                      :size="10"
-                      :stroke-width="2.4"
-                      class="spin"
-                    />
                     <GitBranch
-                      v-else-if="ref.type === 'head' || ref.type === 'branch'"
+                      v-if="ref.type === 'head' || ref.type === 'branch'"
                       :size="10"
                       :stroke-width="2.2"
                     />
@@ -1117,19 +1165,13 @@ onBeforeUnmount(() => {
           class="tl-ref"
           :class="[
             `tl-ref-${ref.type}`,
-            { switchable: isSwitchableRef(ref), switching: switchingRef === ref.name }
+            { viewable: isViewableRef(ref), viewing: isViewingRef(ref) }
           ]"
           :title="refTitle(ref)"
-          @click="onSwitchRef(ref)"
+          @click="onViewRef(ref)"
         >
-          <Loader2
-            v-if="switchingRef === ref.name"
-            :size="11"
-            :stroke-width="2.4"
-            class="spin"
-          />
           <GitBranch
-            v-else-if="ref.type === 'head' || ref.type === 'branch'"
+            v-if="ref.type === 'head' || ref.type === 'branch'"
             :size="11"
             :stroke-width="2.2"
           />
@@ -1668,19 +1710,18 @@ onBeforeUnmount(() => {
   flex-shrink: 0;
 }
 
-.tl-ref.switchable {
+.tl-ref.viewable {
   cursor: pointer;
   transition: filter 0.12s, opacity 0.12s;
 }
 
-.tl-ref.switchable:hover {
+.tl-ref.viewable:hover {
   filter: brightness(0.95);
   text-decoration: underline;
 }
 
-.tl-ref.switching {
-  cursor: default;
-  opacity: 0.75;
+.tl-ref.viewing {
+  box-shadow: inset 0 0 0 1px currentColor;
 }
 
 .tl-ref-name {

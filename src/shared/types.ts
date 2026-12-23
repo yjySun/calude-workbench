@@ -265,6 +265,8 @@ export type GitLogScope = 'head' | 'all'
 export interface GitLog {
   isGit: boolean
   scope: GitLogScope
+  /** 查看的指定分支（不修改工作区所在分支）；scope 为 head 且查看非当前分支时存在 */
+  ref?: string
   commits: GitCommit[]
   /** 是否还有更早的提交可加载 */
   hasMore: boolean
@@ -293,8 +295,10 @@ export interface GitCommitStats {
 export interface GitLogOptions {
   limit?: number
   skip?: number
-  /** false：仅当前分支（HEAD）；true：所有分支与标签 */
+  /** false：仅当前分支（HEAD）或指定 ref；true：所有分支与标签 */
   all?: boolean
+  /** 查看指定分支（本地或远程）的提交记录，仅 all 不为 true 时生效 */
+  ref?: string
 }
 
 export interface SessionState extends SessionMeta {

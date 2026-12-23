@@ -1797,7 +1797,16 @@ async function readGitLog(
   options: GitLogOptions = {}
 ): Promise<GitLog> {
   const scope: GitLogScope = options.all ? 'all' : 'head'
-  const empty: GitLog = { isGit: false, scope, commits: [], hasMore: false }
+  const rawRef = typeof options.ref === 'string' ? options.ref.trim() : ''
+  // 分支名以 - 开头会被 git 当作参数，直接忽略按 HEAD 处理
+  const ref = scope === 'head' && rawRef && !rawRef.startsWith('-') ? rawRef : undefined
+  const empty: GitLog = {
+    isGit: false,
+    scope,
+    ...(ref ? { ref } : {}),
+    commits: [],
+    hasMore: false
+  }
   if (!fs.existsSync(workspacePath)) return empty
   try {
     const inside = (
@@ -1830,6 +1839,9 @@ async function readGitLog(
     } catch {
       // 尚无提交时忽略
     }
+  } else if (ref) {
+    // 仅查看指定分支的提交记录，不会切换工作区分支（ref 已校验不以 - 开头）
+    args.push(ref)
   }
   args.push(
     `--format=%H${GIT_LOG_FIELD_SEP}%h${GIT_LOG_FIELD_SEP}%P${GIT_LOG_FIELD_SEP}%an${GIT_LOG_FIELD_SEP}%ae${GIT_LOG_FIELD_SEP}%at${GIT_LOG_FIELD_SEP}%D${GIT_LOG_FIELD_SEP}%s${GIT_LOG_FIELD_SEP}%b`
@@ -1844,6 +1856,7 @@ async function readGitLog(
     return {
       isGit: true,
       scope,
+      ...(ref ? { ref } : {}),
       commits: [],
       hasMore: false,
       ...(webUrl ? { webUrl } : {})
@@ -1875,7 +1888,14 @@ async function readGitLog(
       refs: parseGitRefs(fields[6] ?? '')
     })
   }
-  return { isGit: true, scope, commits, hasMore, ...(webUrl ? { webUrl } : {}) }
+  return {
+    isGit: true,
+    scope,
+    ...(ref ? { ref } : {}),
+    commits,
+    hasMore,
+    ...(webUrl ? { webUrl } : {})
+  }
 }
 
 function normalizeGitHash(hash: unknown): string {
@@ -2705,7 +2725,7 @@ function registerIpc(): void {
     'git:log',
     (
       { },
-      payload: { workspaceId: string; limit?: number; skip?: number; all?: boolean }
+      payload: { workspaceId: string; limit?: number; skip?: number; all?: boolean; ref?: string }
     ): Promise<GitLog> => {
       const scope: GitLogScope = payload?.all ? 'all' : 'head'
       try {
